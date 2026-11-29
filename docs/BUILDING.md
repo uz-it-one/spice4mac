@@ -58,7 +58,9 @@ git push origin 0.1.0
 
 수동 `workflow_dispatch`는 릴리스 전 빌드 검증용이며 **릴리스를 게시하지 않습니다**. 일반 branch push에는 실행하지 않습니다. 실패한 빌드는 릴리스를 공개하지 않고 로그를 Actions artifact에 남깁니다. 배포에는 job 범위의 `contents: write` 권한과 기본 GITHUB_TOKEN만 사용하며 별도 토큰이 필요하지 않습니다.
 
-현재 릴리스는 ad-hoc 서명이며 Developer ID 서명·공증은 수행하지 않습니다. 의존성 소스는 함께 배포하며, 기존 공개 릴리스 자산을 재실행으로 덮어쓰지 않습니다.
+현재 릴리스는 ad-hoc 서명이며 Developer ID 서명·공증은 수행하지 않습니다. 모든 Mach-O는 hardened runtime으로 서명하고, 앱·CLI·엔진에는 Enhanced Security 엔타이틀먼트(hardened heap, 읽기 전용 dyld 상태, 플랫폼 제한)를 적용합니다(`Build/Spice4Mac.entitlements`, `Build/SpiceEngine.entitlements`). ad-hoc 서명 dylib에는 Team ID가 없어 엔진에서만 라이브러리 검증을 끕니다. Developer ID로 서명하게 되면 이 예외를 제거하십시오. 포인터 인증(arm64e)은 Homebrew 의존성이 arm64로만 제공되어 적용하지 않습니다.
+
+네이티브 의존성과 브릿지는 `-ftrivial-auto-var-init=zero -fstack-protector-strong`으로 빌드합니다. macOS SDK의 `_FORTIFY_SOURCE`는 레벨 2까지이며 Apple clang이 최적화 빌드에서 기본으로 켭니다. 의존성 소스는 함께 배포하며, 기존 공개 릴리스 자산을 재실행으로 덮어쓰지 않습니다.
 
 ## 의존성 업데이트 자동화
 

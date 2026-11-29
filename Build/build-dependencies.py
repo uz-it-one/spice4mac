@@ -72,10 +72,18 @@ def main():
         if hashlib.sha256(path.read_bytes()).hexdigest()!=patch['sha256']:raise RuntimeError('Patch digest mismatch')
         applied=subprocess.run(['git','-C',str(engine),'apply','--reverse','--check',str(path)],capture_output=True).returncode==0
         if not applied:run(['git','-C',engine,'apply',path])
+    # Zero-initialise stack variables (no stale data in uninitialised locals) and state the
+    # stack protector explicitly instead of relying on the compiler default. The macOS SDK
+    # implements _FORTIFY_SOURCE up to level 2, which Apple clang enables when optimising.
+    hardening='-ftrivial-auto-var-init=zero -fstack-protector-strong'
+    target='-arch arm64 -mmacosx-version-min=26.0'
+    # --sanitize: ASan/UBSan build of the protocol stack for the nightly sanitizer job. It
+    # replaces the release libraries in .build-native; rebuild without it before packaging.
+    sanitize='--sanitize' in sys.argv
     env=os.environ.copy()
     env.update(PATH=str(tools/'bin')+':'+str(venv/'bin')+':'+env['PATH'], MACOSX_DEPLOYMENT_TARGET=LOCK['deployment_target'],
                PKG_CONFIG_PATH=str(PREFIX/'lib/pkgconfig')+':'+str(PREFIX/'share/pkgconfig')+':/opt/homebrew/opt/openssl@3/lib/pkgconfig:/opt/homebrew/opt/libffi/lib/pkgconfig:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/lib/pkgconfig:/opt/homebrew/lib/pkgconfig:/opt/homebrew/share/pkgconfig',
-               CFLAGS='-arch arm64 -mmacosx-version-min=26.0', LDFLAGS='-arch arm64 -mmacosx-version-min=26.0 -lobjc', CXXFLAGS='-arch arm64 -mmacosx-version-min=26.0')
+               CFLAGS=target+' '+hardening, LDFLAGS=target+' -lobjc', CXXFLAGS=target+' '+hardening)
     jobs=[('spice-protocol',[]),(source_name('json-glib'),['-Dintrospection=disabled','-Ddocumentation=disabled','-Dtests=false']),
           ('spice-gtk',['-Dgtk=disabled','-Dwayland-protocols=disabled','-Dwebdav=disabled','-Dusbredir=disabled','-Dlibcap-ng=disabled','-Dpolkit=disabled','-Dintrospection=disabled','-Dvapi=disabled','-Dsasl=disabled','-Dsmartcard=disabled','-Degl=disabled','-Dgtk_doc=disabled','-Dcoroutine=gthread','-Dlz4=disabled','-Dgstreamer=disabled'])]
     if '--server' in sys.argv:
@@ -83,9 +91,12 @@ def main():
     baseline_drift(env)
     for name,opts in jobs:
         source=WORK/'sources'/name; build=WORK/('build-'+name)
-        compile_options=['-Dc_args=-arch arm64 -mmacosx-version-min=26.0','-Dc_link_args=-arch arm64 -mmacosx-version-min=26.0 -lobjc']
-        if name=='spice-server': compile_options+=['-Dcpp_args=-arch arm64 -mmacosx-version-min=26.0','-Dcpp_link_args=-arch arm64 -mmacosx-version-min=26.0']
-        run(['meson','setup']+(['--reconfigure'] if (build/'meson-private/coredata.dat').exists() else [])+[build,source,'--prefix='+str(PREFIX),'--libdir=lib','--buildtype=release','--wrap-mode=nofallback','-Ddefault_library=shared']+opts+compile_options,env=env)
+        compile_options=['-Dc_args='+target+' '+hardening,'-Dc_link_args='+target+' -lobjc']
+        if name=='spice-server': compile_options+=['-Dcpp_args='+target+' '+hardening,'-Dcpp_link_args='+target]
+        instrumented=sanitize and name in ('spice-gtk','spice-server')
+        compile_options+=['-Db_sanitize='+('address,undefined' if instrumented else 'none'),'-Db_lundef='+('false' if instrumented else 'true')]
+        buildtype='debugoptimized' if instrumented else 'release'
+        run(['meson','setup']+(['--reconfigure'] if (build/'meson-private/coredata.dat').exists() else [])+[build,source,'--prefix='+str(PREFIX),'--libdir=lib','--buildtype='+buildtype,'--wrap-mode=nofallback','-Ddefault_library=shared']+opts+compile_options,env=env)
         run(['meson','compile','-C',build,'-j',str(min(os.cpu_count() or 4,8))],env=env)
         run(['meson','install','-C',build,'--no-rebuild'],env=env)
     print('Native prefix:',PREFIX)

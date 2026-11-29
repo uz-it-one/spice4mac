@@ -8,7 +8,8 @@ let package = Package(name: "Spice4Mac", platforms: [.macOS("26.0")], products: 
     .systemLibrary(name: "SpiceGLib", pkgConfig: "spice-client-glib-2.0"),
     // The bridge handles untrusted server data, so it builds warning-free under strict flags.
     .target(name: "CSpiceBridge", dependencies: ["SpiceGLib"],
-            cSettings: [.unsafeFlags(["-Wall", "-Wextra", "-Wformat=2", "-Wshorten-64-to-32", "-Werror"])],
+            cSettings: [.unsafeFlags(["-Wall", "-Wextra", "-Wformat=2", "-Wshorten-64-to-32", "-Werror",
+                                      "-ftrivial-auto-var-init=zero", "-fstack-protector-strong"])],
             linkerSettings: [.linkedLibrary("pthread")]),
     .target(name: "ConnectionCore"),
     // Shared IPC contract between the app and the sandboxed protocol engine.

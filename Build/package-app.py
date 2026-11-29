@@ -8,7 +8,9 @@ DIST=ROOT/'dist'; APP=DIST/'Spice4Mac.app'; FW=APP/'Contents/Frameworks'; RES=AP
 # The sandboxed protocol engine carries the SPICE stack in its own Frameworks: App Sandbox
 # does not let it load libraries from the enclosing app's Contents/Frameworks.
 ENGINE_ID='org.spice4mac.client.engine'; ENGINE=APP/'Contents/XPCServices'/(ENGINE_ID+'.xpc'); ENGINE_FW=ENGINE/'Contents/Frameworks'
-ENTITLEMENTS=ROOT/'Build/SpiceEngine.entitlements'
+ENTITLEMENTS=ROOT/'Build/SpiceEngine.entitlements'; APP_ENTITLEMENTS=ROOT/'Build/Spice4Mac.entitlements'
+# Every Mach-O runs under the hardened runtime (no DYLD_* injection, no unsigned executable memory).
+SIGN=['codesign','--force','--sign','-','--options','runtime']
 def run(args): return subprocess.check_output(list(map(str,args)),text=True,stderr=subprocess.STDOUT)
 def dependencies(path):
     return [line.strip().split(' (compatibility')[0] for line in run(['otool','-L',path]).splitlines()[1:]]
@@ -53,7 +55,7 @@ def main():
         if 'arm64' not in arch:raise RuntimeError('Not arm64: '+str(dest))
         audit.append({'file':str(dest.relative_to(APP)),'source':str(original),'architectures':arch,'minimum_os':versions,'sha256_source':hashlib.sha256(original.read_bytes()).hexdigest()})
         run(['strip','-S',dest])
-        run(['codesign','--force','--sign','-',dest])
+        run(SIGN+[dest])
     key=lambda s:tuple(map(int,s.split('.')))
     minimum=max([DECLARED_MINIMUM_OS]+[v for row in audit for v in row['minimum_os']],key=key)
     # A newer Homebrew bottle or runner must not silently drop supported macOS releases.
@@ -90,10 +92,10 @@ def main():
     if libraries[FW]:raise RuntimeError('App executable links native libraries outside the engine: '+', '.join(sorted(libraries[FW])))
     FW.rmdir()
     # Sign inside-out without --deep, which would drop the engine's entitlements.
-    run(['codesign','--force','--sign','-','--entitlements',ENTITLEMENTS,ENGINE])
-    run(['codesign','--force','--sign','-',APP])
+    run(SIGN+['--entitlements',ENTITLEMENTS,ENGINE])
+    run(SIGN+['--entitlements',APP_ENTITLEMENTS,APP])
     run(['codesign','--verify','--deep','--strict',APP])
-    shutil.copy2(ROOT/'.build/release/spice4mac',DIST/'spice4mac');run(['strip','-S',DIST/'spice4mac']);run(['codesign','--force','--sign','-',DIST/'spice4mac'])
+    shutil.copy2(ROOT/'.build/release/spice4mac',DIST/'spice4mac');run(['strip','-S',DIST/'spice4mac']);run(SIGN+['--entitlements',APP_ENTITLEMENTS,DIST/'spice4mac'])
     for _,dest,_ in queue:
         if any(not system(d) and not d.startswith('@rpath/') for d in dependencies(dest)):raise RuntimeError('Non-relocatable dependency: '+str(dest))
         if any(not r.startswith('@') for r in rpaths(dest)):raise RuntimeError('Absolute rpath left in: '+str(dest))
