@@ -1,0 +1,144 @@
+--- a/meson.build
++++ b/meson.build
+@@ -213,9 +213,20 @@
+ gstreamer_version = '1.10'
+ gstreamer_version_info = '>= @0@'.format(gstreamer_version)
+ deps = ['gstreamer-1.0', 'gstreamer-base-1.0', 'gstreamer-app-1.0', 'gstreamer-audio-1.0', 'gstreamer-video-1.0']
++# Without GStreamer only the builtin MJPEG stream decoder is available and the
++# library creates no audio backend; applications handle the playback channel.
++spice_gtk_has_gstreamer = true
++gstreamer_deps = []
+ foreach dep : deps
+-  spice_glib_deps += dependency(dep, version: gstreamer_version_info)
++  d = dependency(dep, version: gstreamer_version_info, required : get_option('gstreamer'))
++  spice_gtk_has_gstreamer = spice_gtk_has_gstreamer and d.found()
++  gstreamer_deps += d
+ endforeach
++if spice_gtk_has_gstreamer
++  spice_glib_deps += gstreamer_deps
++  spice_gtk_config_data.set('HAVE_GSTREAMER', '1')
++endif
++summary_info += {'gstreamer': spice_gtk_has_gstreamer}
+ 
+ # builtin-mjpeg
+ spice_gtk_has_builtin_mjpeg = false
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -10,6 +10,10 @@
+     type : 'feature',
+     description: 'Enable webdav support')
+ 
++option('gstreamer',
++    type : 'feature',
++    description : 'Use GStreamer for video stream decoding and audio playback/recording')
++
+ option('builtin-mjpeg',
+     type : 'boolean',
+     value : true,
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -142,7 +142,6 @@
+   'bio-gio.c',
+   'bio-gio.h',
+   'channel-base.c',
+-  'channel-display-gst.c',
+   'channel-display-priv.h',
+   'channel-playback-priv.h',
+   'channel-usbredir-priv.h',
+@@ -165,8 +164,6 @@
+   'spice-file-transfer-task.c',
+   'spice-file-transfer-task-priv.h',
+   'spice-glib-main.c',
+-  'spice-gstaudio.c',
+-  'spice-gstaudio.h',
+   'spice-option.h',
+   'spice-session-priv.h',
+   'spice-uri.c',
+@@ -181,6 +178,12 @@
+   spice_client_glib_sources += 'channel-display-mjpeg.c'
+ endif
+ 
++if spice_gtk_has_gstreamer
++  spice_client_glib_sources += ['channel-display-gst.c',
++                                'spice-gstaudio.c',
++                                'spice-gstaudio.h']
++endif
++
+ if spice_gtk_has_polkit
+   spice_client_glib_sources += ['usb-acl-helper.c',
+                                 'usb-acl-helper.h']
+--- a/src/channel-display-priv.h
++++ b/src/channel-display-priv.h
+@@ -29,7 +29,12 @@
+ #include "common/quic.h"
+ #include "common/rop3.h"
+ 
++#ifdef HAVE_GSTREAMER
+ #include <gst/gst.h>
++#else
++/* Only passed around as an opaque pointer (always NULL) without GStreamer. */
++typedef struct _GstPipeline GstPipeline;
++#endif
+ 
+ G_BEGIN_DECLS
+ 
+@@ -85,8 +90,21 @@
+ #ifdef HAVE_BUILTIN_MJPEG
+ VideoDecoder* create_mjpeg_decoder(int codec_type, display_stream *stream);
+ #endif
++#ifdef HAVE_GSTREAMER
+ VideoDecoder* create_gstreamer_decoder(int codec_type, display_stream *stream);
+ gboolean gstvideo_has_codec(int codec_type);
++#else
++static inline VideoDecoder* create_gstreamer_decoder(int codec_type, display_stream *stream)
++{
++    (void)codec_type; (void)stream;
++    return NULL;
++}
++static inline gboolean gstvideo_has_codec(int codec_type)
++{
++    (void)codec_type;
++    return FALSE;
++}
++#endif
+ 
+ 
+ typedef struct display_surface {
+--- a/src/channel-display.c
++++ b/src/channel-display.c
+@@ -505,7 +505,11 @@
+                      g_cclosure_user_marshal_BOOLEAN__POINTER,
+                      G_TYPE_BOOLEAN,
+                      1,
++#ifdef HAVE_GSTREAMER
+                      GST_TYPE_PIPELINE);
++#else
++                     G_TYPE_POINTER);
++#endif
+ 
+     channel_set_handlers(SPICE_CHANNEL_CLASS(klass));
+ }
+--- a/src/spice-audio.c
++++ b/src/spice-audio.c
+@@ -40,7 +40,9 @@
+ #include "spice-session-priv.h"
+ #include "spice-channel-priv.h"
+ #include "spice-audio-priv.h"
++#ifdef HAVE_GSTREAMER
+ #include "spice-gstaudio.h"
++#endif
+ 
+ G_STATIC_ASSERT(sizeof(SpiceAudioClass) == sizeof(GObjectClass) + 11 * sizeof(gpointer));
+ 
+@@ -227,7 +229,11 @@
+     if (name == NULL)
+         name = g_get_application_name();
+ 
++#ifdef HAVE_GSTREAMER
+     self = SPICE_AUDIO(spice_gstaudio_new(session, context, name));
++#else
++    (void)session; (void)context; (void)name;
++#endif
+     if (self != NULL) {
+         spice_g_signal_connect_object(session, "notify::enable-audio", G_CALLBACK(session_enable_audio), self, 0);
+         spice_g_signal_connect_object(session, "channel-new", G_CALLBACK(channel_new), self, G_CONNECT_AFTER);

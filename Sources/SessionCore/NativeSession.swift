@@ -4,17 +4,49 @@ import AppKit
 import AVFoundation
 import Accelerate
 import ConnectionCore
-import CSpiceBridge
+import EngineIPC
+import IOSurface
 
-public struct RemoteFrame: Sendable {
+/// Returns a shared surface to the engine when the last frame referring to it goes away, so
+/// whoever holds a frame (the view, a GPU command buffer, the current-frame subject) keeps
+/// the engine from overwriting it.
+final class SurfaceLease: @unchecked Sendable {
+    private let release: () -> Void
+    init(_ release: @escaping () -> Void) { self.release = release }
+    deinit { release() }
+}
+
+/// One remote frame: the whole surface, either in a shared IOSurface written by the engine
+/// (drawn without copying) or in memory.
+public struct RemoteFrame: @unchecked Sendable {
     public let width, height, stride: Int
-    public let pixels: Data
     public let generation: UInt64
-    /// Region changed since the previously delivered frame. `pixels` always holds the whole surface.
+    /// Region changed since the previously delivered frame; the frame always holds the whole surface.
     public let dirty: PixelRect
+    /// Shared surface holding the frame; nil for frames held in memory.
+    public let surface: IOSurface?
+    let lease: SurfaceLease?
+    private let bytes: Data?
+
     public init(width: Int, height: Int, stride: Int, pixels: Data, generation: UInt64, dirty: PixelRect? = nil) {
-        self.width = width; self.height = height; self.stride = stride; self.pixels = pixels; self.generation = generation
+        self.width = width; self.height = height; self.stride = stride; self.generation = generation
         self.dirty = dirty ?? .full(width: width, height: height)
+        bytes = pixels; surface = nil; lease = nil
+    }
+
+    init(surface: IOSurface, width: Int, height: Int, lease: SurfaceLease, generation: UInt64, dirty: PixelRect) {
+        self.width = width; self.height = height; stride = surface.bytesPerRow; self.generation = generation
+        self.dirty = dirty; self.surface = surface; self.lease = lease; bytes = nil
+    }
+
+    /// The whole frame as bytes (`stride` per row). Copies out of a shared surface, so it is
+    /// meant for screenshots and checks rather than for drawing.
+    public var pixels: Data {
+        if let bytes { return bytes }
+        guard let surface else { return Data() }
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        return Data(bytes: surface.baseAddress, count: stride * height)
     }
 }
 
@@ -29,64 +61,6 @@ public struct RemoteCursor: Sendable {
     public let hidden: Bool
 }
 
-private final class CallbackSink: @unchecked Sendable {
-    weak var owner: NativeSession?
-    let epoch: UUID
-    private let lock = NSLock()
-    private var pending: RemoteFrame?
-    private var scheduled = false
-    private var count: UInt64 = UInt64.random(in: 1...(UInt64.max / 2))
-    private var audioPending = 0
-    private var announcedDirty: PixelRect?
-    init(owner: NativeSession, epoch: UUID) { self.owner = owner; self.epoch = epoch }
-    /// Main-queue blocks run in submission order, unlike unstructured Tasks, so state,
-    /// surface and frame callbacks reach the session in the order the protocol emitted them.
-    private func onMain(_ body: @escaping @MainActor () -> Void) {
-        DispatchQueue.main.async { MainActor.assumeIsolated(body) }
-    }
-    /// SF_DIRTY precedes each SF_FRAME on the protocol thread.
-    func dirty(x: Int, y: Int, width: Int, height: Int) {
-        lock.lock(); announcedDirty = PixelRect(x: x, y: y, width: width, height: height); lock.unlock()
-    }
-    func frame(width: Int, height: Int, stride: Int, pixels: Data) {
-        lock.lock(); count &+= 1
-        let full = PixelRect.full(width: width, height: height)
-        var dirty = (announcedDirty ?? full).clamped(width: width, height: height)
-        announcedDirty = nil
-        // A frame not yet taken by the main thread is replaced, so carry its region forward.
-        if let previous = pending { dirty = previous.width == width && previous.height == height ? previous.dirty.union(dirty) : full }
-        pending = RemoteFrame(width: width, height: height, stride: stride, pixels: pixels, generation: count, dirty: dirty)
-        let shouldSchedule = !scheduled; scheduled = true; lock.unlock()
-        if shouldSchedule {
-            onMain { [self] in
-                let frame = takeFrame()
-                guard let owner, owner.epoch == epoch else { return }
-                owner.frame = frame
-            }
-        }
-    }
-    private func takeFrame() -> RemoteFrame? { lock.lock(); defer { lock.unlock() }; let value = pending; pending = nil; scheduled = false; return value }
-    private func completeAudio() { lock.lock(); audioPending -= 1; lock.unlock() }
-    func event(_ type: Int32, _ a: Int32, _ b: Int32, _ c: Int32, _ d: Int32, _ data: Data) {
-        if type == SF_AUDIO_DATA { lock.lock(); if audioPending >= 16 { lock.unlock(); return }; audioPending += 1; lock.unlock() }
-        onMain { [self] in
-            if type == SF_AUDIO_DATA { completeAudio() }
-            guard let owner, owner.epoch == epoch else { return }
-            owner.receive(type, Int(a), Int(b), Int(c), Int(d), data)
-        }
-    }
-}
-private let receiveNative: @convention(c) (UnsafeMutableRawPointer?, Int32, Int32, Int32, Int32, Int32, UnsafePointer<UInt8>?, Int) -> Void = { context, type, a, b, c, d, bytes, size in
-    guard let context else { return }
-    let unmanaged = Unmanaged<CallbackSink>.fromOpaque(context)
-    if type == SF_DESTROYED { unmanaged.release(); return }
-    let sink = unmanaged.takeUnretainedValue()
-    let data = bytes.map { Data(bytes: $0, count: size) } ?? Data()
-    if type == SF_DIRTY { sink.dirty(x: Int(a), y: Int(b), width: Int(c), height: Int(d)); return }
-    if type == SF_FRAME { sink.frame(width: Int(a), height: Int(b), stride: Int(c), pixels: data) }
-    else { sink.event(type, a, b, c, d, data) }
-}
-
 @MainActor
 public final class NativeSession: ObservableObject {
     @Published public var fitToWindow = true
@@ -94,7 +68,7 @@ public final class NativeSession: ObservableObject {
     @Published public private(set) var state = SessionState.idle
     @Published public private(set) var error: String?
     public let frames = CurrentValueSubject<RemoteFrame?, Never>(nil)
-    public fileprivate(set) var frame: RemoteFrame? {
+    public internal(set) var frame: RemoteFrame? {
         get { frames.value }
         set { frames.send(newValue) }
     }
@@ -103,8 +77,12 @@ public final class NativeSession: ObservableObject {
     @Published public private(set) var agentConnected = false
     @Published public private(set) var serverMouse = false
     @Published public private(set) var audioError: String?
-    fileprivate var epoch = UUID()
-    private var handle: OpaquePointer?
+    var epoch = UUID()
+    /// The engine serving the current session, if any.
+    private var engine: EngineClient?
+    /// An engine still shutting down; the next session waits for its process to exit.
+    private var retiring: EngineClient?
+    private var waitingConfiguration: (EngineConfiguration, UUID, Bool)?
     private var options: ConnectionOptions?
     private var clipboardTimer: Timer?
     private var pasteboardChange = NSPasteboard.general.changeCount
@@ -116,19 +94,21 @@ public final class NativeSession: ObservableObject {
     private var resizeTask: Task<Void, Never>?
     private var requestedSize: CGSize?
     public init() {}
-    public var backendVersion: String { String(cString: sf_backend_version()) }
+    /// spice-gtk version of the bundled engine, recorded in Info.plist at packaging time.
+    public var backendVersion: String { Bundle.main.object(forInfoDictionaryKey: "SpiceBackendVersion") as? String ?? "unknown" }
 
     public func connect(_ options: ConnectionOptions) {
         teardown()
         do { try options.validate() } catch { self.error = error.localizedDescription; state = .failed; return }
+        // The sandboxed engine cannot read user files: CA material is passed as PEM text.
+        let caPEM: String?
+        do { caPEM = try Self.certificateAuthority(for: options) } catch { self.error = error.localizedDescription; state = .failed; return }
         self.options = options; self.error = nil; state = .connecting
-        let strings = [options.host, options.port.map(String.init), options.tlsPort.map(String.init), options.password,
-                       options.caFile, options.caPEM, options.certificateSubject, options.proxy].map { $0.flatMap { strdup($0) } }
-        defer { strings.forEach { free($0) } }
-        func ptr(_ i: Int) -> UnsafePointer<CChar>? { strings[i].map { UnsafePointer($0) } }
-        var config = SFConfig(host: ptr(0), port: ptr(1), tls_port: ptr(2), password: ptr(3), ca_file: ptr(4), ca_pem: ptr(5), subject: ptr(6), proxy: ptr(7), insecure: options.insecure ? 1 : 0, clipboard: options.clipboard ? 1 : 0, audio: options.audio ? 1 : 0)
-        let sink = Unmanaged.passRetained(CallbackSink(owner: self, epoch: epoch))
-        handle = sf_session_create(&config, receiveNative, sink.toOpaque())
+        let configuration = EngineConfiguration(host: options.host, port: options.port.map(String.init), tlsPort: options.tlsPort.map(String.init),
+                                                password: options.password, caPEM: caPEM, subject: options.certificateSubject, proxy: options.proxy,
+                                                insecure: options.insecure, clipboard: options.clipboard, audio: options.audio)
+        if retiring != nil { waitingConfiguration = (configuration, epoch, options.clipboard) }
+        else { launch(configuration, clipboard: options.clipboard) }
         if options.clipboard {
             pasteboardChange = NSPasteboard.general.changeCount
             clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -136,6 +116,27 @@ public final class NativeSession: ObservableObject {
             }
         }
     }
+
+    private func launch(_ configuration: EngineConfiguration, clipboard: Bool) {
+        let client = EngineClient(owner: self, epoch: epoch, clipboard: clipboard)
+        engine = client
+        client.start(configuration)
+    }
+
+    /// PEM text for the session: the user's CA (inline or read from its file), else the
+    /// bundled root store for TLS, else nil (plaintext).
+    nonisolated static func certificateAuthority(for options: ConnectionOptions, bundled: URL? = Bundle.main.url(forResource: "ca-bundle", withExtension: "pem")) throws -> String? {
+        if let pem = options.caPEM { return pem }
+        if let path = options.caFile {
+            guard let data = try? readLimited(file: URL(fileURLWithPath: path)), let text = String(data: data, encoding: .utf8) else {
+                throw ConnectionError.invalid("Unable to read the CA certificate file.")
+            }
+            return text
+        }
+        guard !options.insecure, let bundled, let data = try? readLimited(file: bundled) else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
     public func disconnect() { teardown(); state = .idle }
     /// Releases the native session without announcing a state, so failures and reconnects
     /// do not publish a transient Idle.
@@ -143,14 +144,26 @@ public final class NativeSession: ObservableObject {
         epoch = UUID()
         resizeTask?.cancel(); resizeTask = nil; requestedSize = nil
         clipboardTimer?.invalidate(); clipboardTimer = nil
-        if let handle { sf_session_destroy(handle); self.handle = nil }
+        waitingConfiguration = nil
+        if let engine {
+            self.engine = nil
+            retiring = engine
+            engine.retire { [weak self, weak engine] in
+                guard let self, self.retiring === engine else { return }
+                self.retiring = nil
+                if let (configuration, epoch, clipboard) = self.waitingConfiguration, epoch == self.epoch {
+                    self.waitingConfiguration = nil
+                    self.launch(configuration, clipboard: clipboard)
+                }
+            }
+        }
         stopAudio(); frame = nil; cursor = nil; connected = false; agentConnected = false; serverMouse = false
     }
-    public func sendKey(_ code: UInt32, pressed: Bool) { if let handle { sf_key(handle, code, pressed ? 1 : 0) } }
-    public func pointer(x: Int, y: Int, buttons: Int) { if let handle { sf_pointer(handle, Int32(clamping:x), Int32(clamping:y), Int32(buttons), 0) } }
-    public func relativePointer(dx: Int, dy: Int, buttons: Int) { if let handle { sf_pointer(handle,Int32(clamping:dx),Int32(clamping:dy),Int32(buttons),1) } }
-    public func mouseButton(_ button: Int, pressed: Bool, buttons: Int) { if let handle { sf_button(handle,Int32(button),pressed ? 1:0,Int32(buttons)) } }
-    public func releaseKeys() { if let handle { sf_release_keys(handle) } }
+    public func sendKey(_ code: UInt32, pressed: Bool) { engine?.commands?.key(code, pressed: pressed) }
+    public func pointer(x: Int, y: Int, buttons: Int) { engine?.commands?.pointer(x: Int32(clamping: x), y: Int32(clamping: y), buttons: Int32(clamping: buttons), relative: false) }
+    public func relativePointer(dx: Int, dy: Int, buttons: Int) { engine?.commands?.pointer(x: Int32(clamping: dx), y: Int32(clamping: dy), buttons: Int32(clamping: buttons), relative: true) }
+    public func mouseButton(_ button: Int, pressed: Bool, buttons: Int) { engine?.commands?.button(Int32(clamping: button), pressed: pressed, buttons: Int32(clamping: buttons)) }
+    public func releaseKeys() { engine?.commands?.releaseKeys() }
     public func requestResolution(width: Int, height: Int) {
         let size = CGSize(width:width,height:height)
         guard requestedSize != size else { return }
@@ -158,39 +171,37 @@ public final class NativeSession: ObservableObject {
         resizeTask?.cancel()
         resizeTask = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 200_000_000)
-            guard !Task.isCancelled, let self, let handle = self.handle else { return }
-            sf_resolution(handle,Int32(clamping:width),Int32(clamping:height))
+            guard !Task.isCancelled, let self else { return }
+            self.engine?.commands?.resolution(width: Int32(clamping: width), height: Int32(clamping: height))
         }
     }
     private func pollClipboard() {
         let pasteboard = NSPasteboard.general
         guard connected, agentConnected, options?.clipboard == true, pasteboardChange != pasteboard.changeCount else { return }
         pasteboardChange = pasteboard.changeCount
-        guard let handle, let text = pasteboard.string(forType: .string), let data = text.data(using:.utf8), data.count <= 1_048_576 else { return }
-        data.withUnsafeBytes { sf_clipboard(handle,$0.bindMemory(to:UInt8.self).baseAddress,data.count) }
+        guard let engine, let text = pasteboard.string(forType: .string), let data = text.data(using: .utf8), data.count <= EngineLimits.maxClipboardBytes else { return }
+        engine.commands?.clipboard(data)
     }
-    func receive(_ type: Int32, _ a: Int, _ b: Int, _ c: Int, _ d: Int, _ data: Data) {
-        switch type {
-        case Int32(SF_STATE):
-            guard let next = SessionState(rawValue: String(decoding:data,as:UTF8.self)), next != state else { return }
+    func receive(_ event: EngineEvent) {
+        switch event {
+        case .state(let name):
+            guard let next = SessionState(rawValue: name), next != state else { return }
             state = next; connected = next == .ready
             if next == .disconnected { stopAudio(); frame = nil; agentConnected = false }
-        case Int32(SF_ERROR):
-            let message = String(decoding:data,as:UTF8.self)
+        case .failure(let message):
             teardown(); error = message; state = .failed
-        case Int32(SF_CURSOR): cursor = RemoteCursor(width:a,height:b,hotX:c,hotY:d,pixels:data,hidden:a==0)
-        case Int32(SF_AGENT): agentConnected = a != 0
-        case Int32(SF_MOUSE): serverMouse = a != 0
-        case Int32(SF_CLEAR): frame = nil // A surface resize does not disconnect the session.
-        case Int32(SF_CLIPBOARD):
-            if options?.clipboard == true, let text = String(data:data,encoding:.utf8) {
-                NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text,forType:.string)
+        case .cursor(let value): cursor = value
+        case .agent(let value): agentConnected = value
+        case .serverMouse(let value): serverMouse = value
+        case .cleared: frame = nil // A surface resize does not disconnect the session.
+        case .clipboard(let text):
+            if options?.clipboard == true {
+                NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string)
                 pasteboardChange = NSPasteboard.general.changeCount
             }
-        case Int32(SF_AUDIO_START): startAudio(rate:a,channels:b)
-        case Int32(SF_AUDIO_DATA): playAudio(data)
-        case Int32(SF_AUDIO_STOP): stopAudio()
-        default: break
+        case .audioStart(let rate, let channels): startAudio(rate: rate, channels: channels)
+        case .audioData(let data): playAudio(data)
+        case .audioStop: stopAudio()
         }
     }
     private func startAudio(rate:Int,channels:Int) {

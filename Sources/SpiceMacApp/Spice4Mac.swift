@@ -7,15 +7,6 @@ import SessionCore
 @main
 @MainActor
 enum Spice4Mac {
-    static func configureBundledRuntime() {
-        if let resources = Bundle.main.resourceURL, Bundle.main.bundleURL.pathExtension == "app" {
-            let plugins = resources.appendingPathComponent("gstreamer-1.0").path
-            setenv("GST_PLUGIN_SYSTEM_PATH_1_0", plugins, 1)
-            setenv("GST_PLUGIN_PATH_1_0", "", 1)
-            setenv("GST_REGISTRY_FORK", "no", 1)
-            if FileManager.default.fileExists(atPath: resources.appendingPathComponent("ca-bundle.pem").path) { setenv("SSL_CERT_FILE", resources.appendingPathComponent("ca-bundle.pem").path, 1) }
-        }
-    }
     static func main() {
         do {
             let request = try LaunchRequest.parse(arguments:Array(CommandLine.arguments.dropFirst()))
@@ -24,7 +15,6 @@ enum Spice4Mac {
             let data = request.connectionFromStdin || request.passwordFromStdin ? try readLimited(handle:.standardInput) : nil
             let options = try request.resolveConnection(stdin:data)
             if request.validateOnly { if let options { FileHandle.standardOutput.write(try options.redactedJSON()); print("") }; return }
-            configureBundledRuntime()
             let application = NSApplication.shared
             application.setActivationPolicy(.regular)
             let delegate = AppDelegate(request:request,options:options)

@@ -1,17 +1,19 @@
 import XCTest
+import IOSurface
 import Combine
-import CSpiceBridge
+import ConnectionCore
 @testable import SessionCore
+@testable import EngineIPC
 
 final class SessionCoreTests: XCTestCase {
     @MainActor func testSurfaceRecreationKeepsConnection() async {
         let session = NativeSession()
-        session.receive(Int32(SF_STATE),0,0,0,0,Data("Ready".utf8))
-        session.receive(Int32(SF_CLEAR),0,0,0,0,Data())
+        session.receive(.state("Ready"))
+        session.receive(.cleared)
         XCTAssertTrue(session.connected, "A guest mode change must not reopen the sidebar and resize again")
         XCTAssertEqual(session.state,.ready)
         XCTAssertNil(session.frame)
-        session.receive(Int32(SF_STATE),0,0,0,0,Data("Disconnected".utf8))
+        session.receive(.state("Disconnected"))
         XCTAssertFalse(session.connected)
     }
     @MainActor func testFramesDoNotInvalidateEntireUI() async {
@@ -31,10 +33,10 @@ final class SessionCoreTests: XCTestCase {
         let session = NativeSession()
         var states: [SessionState] = []
         let observer = session.$state.sink { states.append($0) }
-        session.receive(Int32(SF_STATE),0,0,0,0,Data("Connecting".utf8))
-        session.receive(Int32(SF_STATE),0,0,0,0,Data("Connecting".utf8))
-        session.receive(Int32(SF_STATE),0,0,0,0,Data("Bogus".utf8))
-        session.receive(Int32(SF_ERROR),0,0,0,0,Data("TLS verification or handshake failed".utf8))
+        session.receive(.state("Connecting"))
+        session.receive(.state("Connecting"))
+        session.receive(.state("Bogus"))
+        session.receive(.failure("TLS verification or handshake failed"))
         XCTAssertEqual(states, [.idle, .connecting, .failed])
         XCTAssertEqual(session.error, "TLS verification or handshake failed")
         withExtendedLifetime(observer) {}
@@ -79,5 +81,87 @@ final class SessionCoreTests: XCTestCase {
                 XCTAssertEqual(right[i], Float(samples[i * 2 + 1]) / 32768)
             }
         }
+    }
+
+    func testCertificateAuthorityIsPassedAsPEM() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("ca.pem"), bundled = folder.appendingPathComponent("bundle.pem")
+        try Data("FILE".utf8).write(to: file); try Data("ROOTS".utf8).write(to: bundled)
+        var tls = ConnectionOptions(host: "vm", tlsPort: 5901)
+        XCTAssertEqual(try NativeSession.certificateAuthority(for: tls, bundled: bundled), "ROOTS", "TLS without a CA uses the bundled roots")
+        tls.caFile = file.path
+        XCTAssertEqual(try NativeSession.certificateAuthority(for: tls, bundled: bundled), "FILE")
+        tls.caFile = nil; tls.caPEM = "INLINE"
+        XCTAssertEqual(try NativeSession.certificateAuthority(for: tls, bundled: bundled), "INLINE")
+        tls.caPEM = nil; tls.caFile = folder.appendingPathComponent("missing.pem").path
+        XCTAssertThrowsError(try NativeSession.certificateAuthority(for: tls, bundled: bundled))
+        let plain = ConnectionOptions(host: "vm", port: 5900, insecure: true)
+        XCTAssertNil(try NativeSession.certificateAuthority(for: plain, bundled: bundled))
+    }
+
+    /// Lets main-queue deliveries from the receiver run.
+    @MainActor private func settle() async { for _ in 0..<20 { try? await Task.sleep(nanoseconds: 5_000_000) } }
+
+    private func makeSurface(width: Int, height: Int, fill: UInt8) -> IOSurface {
+        let surface = IOSurface(properties: [.width: width, .height: height, .bytesPerElement: 4, .pixelFormat: EngineLimits.surfacePixelFormat])!
+        surface.lock(options: [], seed: nil); memset(surface.baseAddress, Int32(fill), surface.allocationSize); surface.unlock(options: [], seed: nil)
+        return surface
+    }
+
+    @MainActor func testSharedSurfacesArePresentedAndReturnedWhenReleased() async {
+        let session = NativeSession()
+        let receiver = EngineReceiver(owner: session, epoch: session.epoch, clipboard: false)
+        var released: [String] = []
+        let lock = NSLock()
+        receiver.releaseSurface = { generation, index in lock.lock(); released.append("\(generation):\(index)"); lock.unlock() }
+        let ring = [makeSurface(width: 4, height: 2, fill: 1), makeSurface(width: 4, height: 2, fill: 2), makeSurface(width: 4, height: 2, fill: 3)]
+        receiver.surfaces(generation: 7, width: 4, height: 2, surfaces: ring)
+        receiver.present(generation: 7, index: 1, x: 0, y: 0, w: 4, h: 2)
+        await settle()
+        XCTAssertTrue(session.frame?.surface === ring[1])
+        XCTAssertEqual(session.frame?.pixels.first, 2, "pixels are read from the shared surface")
+        XCTAssertEqual(session.frame?.stride, ring[1].bytesPerRow)
+        XCTAssertTrue(released.isEmpty, "the current frame keeps its surface")
+        receiver.present(generation: 7, index: 2, x: 1, y: 1, w: 1, h: 1)
+        await settle()
+        XCTAssertTrue(session.frame?.surface === ring[2])
+        XCTAssertEqual(session.frame?.dirty, PixelRect(x: 1, y: 1, width: 1, height: 1))
+        XCTAssertEqual(released, ["7:1"], "a replaced frame hands its surface back")
+        receiver.present(generation: 6, index: 0, x: 0, y: 0, w: 4, h: 2)
+        await settle()
+        XCTAssertTrue(session.frame?.surface === ring[2], "frames from an older ring are not shown")
+        XCTAssertEqual(released, ["7:1", "6:0"], "and are handed straight back")
+        session.disconnect()
+        XCTAssertEqual(released, ["7:1", "6:0", "7:2"], "dropping the current frame returns its surface")
+    }
+
+    @MainActor func testSurfacesWithTheWrongLayoutStopTheSession() async {
+        let session = NativeSession()
+        let receiver = EngineReceiver(owner: session, epoch: session.epoch, clipboard: false)
+        var stopped = false
+        receiver.misbehaved = { stopped = true }
+        receiver.surfaces(generation: 1, width: 8, height: 2, surfaces: [makeSurface(width: 4, height: 2, fill: 0)])
+        await settle()
+        XCTAssertTrue(stopped, "a surface smaller than announced would let reads run past it")
+        XCTAssertEqual(session.state, .failed)
+    }
+
+    @MainActor func testInvalidEngineFrameStopsTheSession() async {
+        let session = NativeSession()
+        let receiver = EngineReceiver(owner: session, epoch: session.epoch, clipboard: false)
+        var stopped = false
+        receiver.misbehaved = { stopped = true }
+        receiver.surfaces(generation: 1, width: 4, height: 2, surfaces: [makeSurface(width: 4, height: 2, fill: 0)])
+        receiver.present(generation: 1, index: 0, x: 3, y: 0, w: 2, h: 1)
+        await settle()
+        XCTAssertTrue(stopped)
+        XCTAssertEqual(session.state, .failed)
+        XCTAssertNil(session.frame)
+        // Once stopped, nothing more from that engine is accepted.
+        receiver.state("Ready")
+        await settle()
+        XCTAssertEqual(session.state, .failed)
     }
 }

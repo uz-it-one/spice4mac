@@ -1,0 +1,159 @@
+name: Dependency updates
+# Weekly check of the pinned native sources (Dependencies/native-lock.json), the Homebrew
+# pkg-config baseline and recent CVEs for shipped components. GitHub Actions and the Python
+# build tools are handled by Dependabot (.github/dependabot.yml).
+#
+# A pull request opened with GITHUB_TOKEN does not trigger ci.yml, so this workflow runs the
+# full build and test suite itself and reports the outcome in the pull request body. It never
+# merges. Requires "Allow GitHub Actions to create and approve pull requests" in the
+# repository's Actions settings.
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+  # Pull requests that change the tooling only run it read-only (check job below).
+  pull_request:
+    paths:
+      - 'Build/update-dependencies.py'
+      - 'Build/check-advisories.py'
+      - 'Dependencies/**'
+      - '.github/workflows/dependency-updates.yml'
+defaults:
+  run:
+    shell: bash
+permissions:
+  contents: read
+concurrency:
+  group: dependency-updates-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check upstream versions (no changes applied)
+        run: python3 Build/update-dependencies.py --check
+      - name: Query recent CVEs (no issue opened)
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: python3 Build/check-advisories.py --days 8
+  native:
+    if: github.event_name != 'pull_request'
+    runs-on: macos-26
+    timeout-minutes: 90
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      BRANCH: deps/native-updates
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Install native prerequisites
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew bundle --file Brewfile
+      - name: Apply upstream source updates
+        id: sources
+        run: |
+          mkdir -p Artifacts
+          python3 Build/update-dependencies.py --apply --report Artifacts/sources.md --github-output
+      - name: Build protocol dependencies
+        id: dependencies
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          python3 Build/build-dependencies.py --server 2>&1 | tee Artifacts/dependencies.log
+      - name: Record Homebrew baseline
+        id: baseline
+        run: python3 Build/update-dependencies.py --baseline --apply --report Artifacts/baseline.md --github-output
+      - name: Build, package and test
+        id: verify
+        if: steps.dependencies.outcome == 'success' && (steps.sources.outputs.changed == 'true' || steps.baseline.outputs.changed == 'true')
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          ./Build/build-app.sh 2>&1 | tee Artifacts/build.log
+          ./Build/test.sh 2>&1 | tee Artifacts/tests.log
+          python3 Build/archive-app.py
+          python3 Build/verify-app.py
+          python3 Build/check-public-files.py
+      - name: Open or refresh pull request
+        if: steps.sources.outputs.changed == 'true' || steps.baseline.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPENDENCIES: ${{ steps.dependencies.outcome }}
+          VERIFY: ${{ steps.verify.outcome }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$DEPENDENCIES" = success ] && [ "$VERIFY" = success ]; then
+            result="**Verification passed**: native build, app packaging, unit/protocol/integration tests and ZIP checks ran in [this workflow run]($RUN_URL)."
+          else
+            result="**Verification FAILED** (dependencies: $DEPENDENCIES, build and tests: $VERIFY). See the logs in [this workflow run]($RUN_URL)."
+          fi
+          {
+            cat Artifacts/sources.md Artifacts/baseline.md
+            echo
+            echo "$result"
+            echo
+            echo "Opened by the dependency-updates workflow. ci.yml does not run on pull requests created with GITHUB_TOKEN; the verification above replaces it. Review the upstream changes (diff links above) before merging."
+          } > Artifacts/pr-body.md
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git checkout -B "$BRANCH"
+          git add Dependencies/native-lock.json
+          git commit -m 'Update pinned native dependencies'
+          git push --force "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$BRANCH"
+          if [ "$(gh pr view "$BRANCH" --json state --jq .state 2>/dev/null)" = OPEN ]; then
+            gh pr edit "$BRANCH" --body-file Artifacts/pr-body.md
+          else
+            gh pr create --head "$BRANCH" --base "${{ github.event.repository.default_branch }}" --title 'Update pinned native dependencies' --body-file Artifacts/pr-body.md
+          fi
+      - name: Report patch failures
+        if: fromJSON(steps.sources.outputs.patch_failures) != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FAILURES: ${{ fromJSON(steps.sources.outputs.patch_failures) }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title='Native dependency update blocked: Patches/ no longer apply'
+          body="$FAILURES"$'\n\n'"Rework the patch against the new upstream commit, then re-run the workflow. Run: $RUN_URL"
+          number=$(gh issue list --state open --search "in:title \"$title\"" --json number --jq '.[0].number')
+          if [ -n "$number" ]; then gh issue comment "$number" --body "$body"; else gh issue create --title "$title" --body "$body"; fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: dependency-update-logs
+          path: Artifacts/*
+          retention-days: 14
+  advisories:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Query recent CVEs
+        id: cves
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: python3 Build/check-advisories.py --days 8 --report advisories.md
+      - name: Open triage issue
+        if: steps.cves.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --title "CVE triage $(date -u +%Y-%m-%d)" --body-file advisories.md

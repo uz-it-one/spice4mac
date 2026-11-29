@@ -3,46 +3,69 @@
   "architecture": "arm64",
   "archives": [
     {
-      "name": "gst-plugins-base-1.26.0",
-      "url": "https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.26.0.tar.xz",
-      "sha256": "e23189fbed2ec486690382d1055c19eeaf5aae3e95e2576fc4c884d96a90e69e"
-    },
-    {
-      "name": "gstreamer-1.26.0",
-      "url": "https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-1.26.0.tar.xz",
-      "sha256": "1b2ee4028010c25b776effa7c396c7e3e1861b60b9417e416f4914abcdff279f"
-    },
-    {
-      "name": "json-glib-1.10.0",
-      "url": "https://download.gnome.org/sources/json-glib/1.10/json-glib-1.10.0.tar.xz",
-      "sha256": "1bca8d66d96106ecc147df3133b95a5bb784f1fa6f15d06dd7c1a8fb4a10af7b"
+      "name": "json-glib-1.10.8",
+      "url": "https://download.gnome.org/sources/json-glib/1.10/json-glib-1.10.8.tar.xz",
+      "sha256": "55c5c141a564245b8f8fbe7698663c87a45a7333c2a2c56f06f811ab73b212dd",
+      "update": {
+        "package": "json-glib",
+        "version": "1.10.8",
+        "track": "1.10",
+        "source": "gnome",
+        "url": "https://download.gnome.org/sources/json-glib/{series}/json-glib-{version}.tar.xz",
+        "checksums": "https://download.gnome.org/sources/json-glib/{series}/json-glib-{version}.sha256sum"
+      }
     },
     {
       "name": "bison-3.8.2",
       "url": "https://ftp.gnu.org/gnu/bison/bison-3.8.2.tar.xz",
-      "sha256": "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2"
+      "sha256": "9bba0214ccf7f1079c5d59210045227bcf619519840ebfa80cd3849cff5a5bf2",
+      "update": {
+        "package": "bison",
+        "version": "3.8.2",
+        "track": "3",
+        "source": "index",
+        "index": "https://ftp.gnu.org/gnu/bison/",
+        "url": "https://ftp.gnu.org/gnu/bison/bison-{version}.tar.xz"
+      }
     },
     {
-      "name": "pkgconf-2.3.0",
-      "url": "https://distfiles.dereferenced.org/pkgconf/pkgconf-2.3.0.tar.xz",
-      "sha256": "3a9080ac51d03615e7c1910a0a2a8df08424892b5f13b0628a204d3fcce0ea8b"
+      "name": "pkgconf-2.5.1",
+      "url": "https://distfiles.dereferenced.org/pkgconf/pkgconf-2.5.1.tar.xz",
+      "sha256": "cd05c9589b9f86ecf044c10a2269822bc9eb001eced2582cfffd658b0a50c243",
+      "update": {
+        "package": "pkgconf",
+        "version": "2.5.1",
+        "track": "2",
+        "source": "index",
+        "index": "https://distfiles.dereferenced.org/pkgconf/",
+        "url": "https://distfiles.dereferenced.org/pkgconf/pkgconf-{version}.tar.xz"
+      }
     }
   ],
   "repositories": [
     {
       "name": "spice-gtk",
       "url": "https://gitlab.freedesktop.org/spice/spice-gtk.git",
-      "commit": "dab81d05562d9379096c2b8cc72590ed64fbab4a"
+      "commit": "dab81d05562d9379096c2b8cc72590ed64fbab4a",
+      "update": {
+        "track": "head"
+      }
     },
     {
       "name": "spice-protocol",
       "url": "https://gitlab.freedesktop.org/spice/spice-protocol.git",
-      "commit": "499cc8326a672e9e5747efc017319b19e1594b42"
+      "commit": "499cc8326a672e9e5747efc017319b19e1594b42",
+      "update": {
+        "track": "head"
+      }
     },
     {
       "name": "spice-server",
       "url": "https://gitlab.freedesktop.org/spice/spice.git",
-      "commit": "20cd2c19bb30ba628fb70d8cd19cf3de5d1ed788"
+      "commit": "3c863c1ebdedd02959e35d34312347d78276d0c5",
+      "update": {
+        "track": "head"
+      }
     }
   ],
   "system_pkg_config_baseline": {
@@ -62,6 +85,14 @@
     {
       "path": "Patches/spice-gtk-darwin-socket.patch",
       "sha256": "f0309701628ea8ab96c0f7e4a51a043b2cf765431c024d22160b81129d0edb3e"
+    },
+    {
+      "path": "Patches/spice-gtk-no-audio-manager.patch",
+      "sha256": "250fdeab30602d887b66c66b17a12685e770bb43e6bcb3feca12ab433e9a7c74"
+    },
+    {
+      "path": "Patches/spice-gtk-optional-gstreamer.patch",
+      "sha256": "3dc7cc1ac234e0a80cdd8f95e70cb4f9240f4959aec2ff6ae5aa2c3b17e73b49"
     }
   ]
 }

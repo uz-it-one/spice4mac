@@ -3,6 +3,7 @@
    Built by Build/test.sh by including bridge.c directly. */
 #include "../../Sources/CSpiceBridge/bridge.c"
 #include <assert.h>
+#include <limits.h>
 
 static int failures=0;
 #define CHECK(cond,...) do{ if(!(cond)){ fprintf(stderr,"FAIL %s:%d: ",__FILE__,__LINE__); fprintf(stderr,__VA_ARGS__); fputc('\n',stderr); failures++; } }while(0)
@@ -55,12 +56,52 @@ static void check_dirty(void){
  CHECK(seen_dirty[0]==60&&seen_dirty[1]==30&&seen_dirty[2]==4&&seen_dirty[3]==2,"clip wrong: %d,%d %dx%d",seen_dirty[0],seen_dirty[1],seen_dirty[2],seen_dirty[3]);
 }
 
+static int seen_errors;
+static void capture_error(void*ctx,int event,int a,int b,int c,int d,const uint8_t*data,size_t size){
+ (void)ctx;(void)a;(void)b;(void)c;(void)d;(void)data;(void)size;
+ if(event==SF_ERROR)seen_errors++;
+}
+
+static void check_surface_validation(void){
+ uint32_t pixels[64*32]={0};
+ SFSession s={0};s.callback=capture_error;
+ primary(NULL,SPICE_SURFACE_FMT_32_xRGB,64,32,-64*4,0,pixels,&s);
+ CHECK(seen_errors==1&&s.canvas==NULL,"negative stride must be rejected");
+ primary(NULL,SPICE_SURFACE_FMT_32_xRGB,64,32,64*4-4,0,pixels,&s);
+ CHECK(seen_errors==2&&s.canvas==NULL,"short stride must be rejected");
+ primary(NULL,SPICE_SURFACE_FMT_32_xRGB,64,32,64*4,0,pixels,&s);
+ CHECK(seen_errors==2&&s.canvas==(uint8_t*)pixels&&s.width==64,"valid surface rejected");
+}
+
+static void check_dirty_extremes(void){
+ uint32_t pixels[64*32]={0};
+ SFSession s={0};s.callback=capture;s.width=64;s.height=32;s.stride=64*4;s.format=SPICE_SURFACE_FMT_32_xRGB;s.canvas=(uint8_t*)pixels;s.ready=1;
+ add_dirty(&s,INT_MAX-1,INT_MAX-1,INT_MAX,INT_MAX); /* would overflow x+w; outside the surface */
+ CHECK(s.dirty_x1<=s.dirty_x0,"rectangle outside the surface must be dropped");
+ add_dirty(&s,-5,-7,INT_MAX,INT_MAX); present(&s);
+ CHECK(seen_dirty[0]==0&&seen_dirty[1]==0&&seen_dirty[2]==64&&seen_dirty[3]==32,"huge rect not clipped: %d,%d %dx%d",seen_dirty[0],seen_dirty[1],seen_dirty[2],seen_dirty[3]);
+}
+
+/* A command queued before destroy() but run after it must not touch the session's
+   channels, and the last reference (held by the command) frees the session. */
+static void check_late_command(void){
+ SFSession *s=g_new0(SFSession,1);s->refs=1;
+ Command *q=g_new0(Command,1);*q=(Command){session_ref(s),CMD_KEY,30,1,0,0,NULL};
+ s->closing=TRUE;s->inputs=(SpiceInputsChannel*)(uintptr_t)1; /* would crash if dereferenced */
+ session_unref(s); /* destroy() drops its reference */
+ CHECK(g_atomic_int_get(&s->refs)==1,"command must keep the session alive");
+ command(q); /* frees s; run under ASan to catch any use after free */
+}
+
 int main(void){
  check_16bit(SPICE_SURFACE_FMT_16_555);
  check_16bit(SPICE_SURFACE_FMT_16_565);
  check_padded_32bit();
  check_dirty();
+ check_surface_validation();
+ check_dirty_extremes();
+ check_late_command();
  if(failures){fprintf(stderr,"%d bridge check(s) failed\n",failures);return 1;}
- puts("PASS: bridge repacking (555/565 exhaustive, padded stride) and dirty rectangles");
+ puts("PASS: bridge repacking (555/565 exhaustive, padded stride), dirty rectangles, surface validation and late commands");
  return 0;
 }
