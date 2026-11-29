@@ -18,12 +18,17 @@ final class EngineListener: NSObject, NSXPCListenerDelegate, @unchecked Sendable
         connection.exportedInterface = EngineInterfaces.commands()
         connection.exportedObject = session
         connection.remoteObjectInterface = EngineInterfaces.events()
-        connection.invalidationHandler = { exit(0) }
-        connection.interruptionHandler = { exit(0) }
+        connection.invalidationHandler = { terminateEngine() }
+        connection.interruptionHandler = { terminateEngine() }
         connection.resume()
         return true
     }
 }
+
+/// Ends the engine without running atexit handlers. OpenSSL's exit-time cleanup walks
+/// per-thread state of spice-gtk's coroutine threads (which used it for ticket encryption)
+/// after they are gone; ASan reports that as an invalid read. Nothing needs flushing here.
+func terminateEngine() -> Never { _exit(0) }
 
 let delegate = EngineListener()
 let listener = NSXPCListener.service()

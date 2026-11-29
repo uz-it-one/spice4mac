@@ -131,4 +131,41 @@ final class ConnectionCoreTests: XCTestCase {
         XCTAssertEqual(options.caFile, "/path/ca.pem")
         XCTAssertNil(options.caPEM, "Only one CA source may reach the session")
     }
+
+    /// Mutation test for the untrusted-input parsers (.vv files, spice:// URIs): any input either
+    /// parses or throws, and validating what parsed (as connect() does) either passes or throws;
+    /// nothing traps. Seeded, so a failure reproduces.
+    func testParsersSurviveMutatedInput() {
+        var rng = SplitMix64(seed: 0x5EED_5B1C)
+        let seeds = ["[virt-viewer]\ntype=spice\nhost=vm.example\ntls-port=5901\nca=-----BEGIN CERTIFICATE-----\\nAA==\\n-----END CERTIFICATE-----\nhost-subject=CN=vm\nproxy=http://proxy:3128\npassword=x\n",
+                     "spice://[fe80::1]:5900?tls-port=5901", "spice://vm.example?port=5900&tls-port=5901"]
+        let alphabet = Array("[]=\n\\%:/?&@#-_.0123456789abcxyzAZ \t\r\u{0}\u{7f}é한".utf8)
+        for iteration in 0..<4000 {
+            var bytes = Array(seeds[iteration % seeds.count].utf8)
+            for _ in 0..<Int(rng.next() % 8 + 1) {
+                let position = bytes.isEmpty ? 0 : Int(rng.next() % UInt64(bytes.count))
+                switch rng.next() % 4 {
+                case 0 where !bytes.isEmpty: bytes.remove(at: position)
+                case 1: bytes.insert(alphabet[Int(rng.next() % UInt64(alphabet.count))], at: position)
+                case 2 where !bytes.isEmpty: bytes[position] = UInt8(truncatingIfNeeded: rng.next())
+                default: bytes.insert(contentsOf: bytes.prefix(Int(rng.next() % 64)), at: position)
+                }
+            }
+            let data = Data(bytes)
+            if let options = try? ConnectionOptions.fromVV(data: data) { _ = try? options.validate(); _ = try? options.redactedJSON() }
+            if let text = String(data: data, encoding: .utf8), let options = try? ConnectionOptions.fromURI(text) { _ = try? options.validate() }
+        }
+    }
+}
+
+private struct SplitMix64 {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
 }

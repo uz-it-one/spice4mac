@@ -28,6 +28,9 @@ int main(int argc,char**argv){
  pthread_mutex_lock(&lock);while(result<0)if(pthread_cond_timedwait(&cond,&lock,&until))break;int status=result;pthread_mutex_unlock(&lock);
  if(status==0){sf_key(s,0x1e,1);sf_key(s,0x1e,0);sf_pointer(s,42,84,0,0);sf_button(s,1,1,1);sf_button(s,1,0,0);}
  usleep(200000);sf_session_destroy(s);pthread_mutex_lock(&lock);while(!destroyed)if(pthread_cond_timedwait(&cond,&lock,&until))break;pthread_mutex_unlock(&lock);
- printf("{\"result\":%d,\"destroyed\":%s}\n",status,destroyed?"true":"false");if(status!=0||!destroyed)return status<0?4:status;
- }return 0;
+ printf("{\"result\":%d,\"destroyed\":%s}\n",status,destroyed?"true":"false");if(status!=0||!destroyed){fflush(stdout);_exit(status<0?4:status);}
+ }
+ /* Skip atexit handlers like the engine does: OpenSSL's exit-time cleanup touches per-thread
+    state of spice-gtk's coroutine threads after they are gone (an invalid read under ASan). */
+ fflush(stdout);_exit(0);
 }

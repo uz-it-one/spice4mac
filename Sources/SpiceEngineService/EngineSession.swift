@@ -85,7 +85,7 @@ final class EngineSession: NSObject, EngineCommands, @unchecked Sendable {
             lock.lock(); let reply = stopReply; stopReply = nil; lock.unlock()
             reply?()
             // Leave time for the reply to be delivered, then end the process: one session per process.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { exit(0) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { terminateEngine() }
         }
     }
 

@@ -1,0 +1,46 @@
+name: Sanitizers
+# Daily ASan/UBSan run of the protocol stack: spice-gtk (ASan + UBSan) and the spice-server
+# fixture (ASan) are rebuilt instrumented, then the bridge unit checks and the loopback
+# TLS/ticket/reconnect integration suite run against them. Any sanitizer report fails the job.
+on:
+  schedule:
+    - cron: '41 2 * * *'
+  workflow_dispatch:
+defaults:
+  run:
+    shell: bash
+permissions:
+  contents: read
+concurrency:
+  group: sanitizers
+  cancel-in-progress: true
+jobs:
+  sanitize:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Install native prerequisites
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: brew bundle --file Brewfile
+      - name: Build instrumented protocol stack
+        run: |
+          mkdir -p Artifacts
+          set -o pipefail
+          python3 Build/build-dependencies.py --server --sanitize 2>&1 | tee Artifacts/dependencies.log
+      - name: Run sanitized tests
+        run: |
+          set -o pipefail
+          ./Build/test-sanitized.sh 2>&1 | tee Artifacts/tests.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: sanitizer-logs
+          path: Artifacts/*
+          retention-days: 14

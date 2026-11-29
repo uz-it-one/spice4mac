@@ -1,0 +1,66 @@
+name: Fuzz
+# Weekly libFuzzer run (ASan + UBSan) of the QUIC image decoder and the generated
+# server-message demarshallers. The LZ harness (./Build/fuzz.sh lz) runs locally for now.
+# Committed reproducers in Tests/Fuzz/regressions are replayed first. The corpus persists in
+# the Actions cache; a crash fails the job and uploads its reproducer.
+on:
+  schedule:
+    - cron: '23 4 * * 0'
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per fuzz target
+        default: '900'
+defaults:
+  run:
+    shell: bash
+permissions:
+  contents: read
+concurrency:
+  group: fuzz
+  cancel-in-progress: false
+jobs:
+  fuzz:
+    runs-on: macos-26
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.13'
+      - name: Install native prerequisites and llvm
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          brew bundle --file Brewfile
+          # Apple clang ships no libFuzzer runtime.
+          brew install llvm
+      - name: Fetch and generate protocol sources
+        run: |
+          mkdir -p Artifacts
+          set -o pipefail
+          python3 Build/build-dependencies.py 2>&1 | tee Artifacts/dependencies.log
+      - name: Restore corpus
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .build-native/fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+          restore-keys: fuzz-corpus-
+      - name: Fuzz
+        env:
+          FUZZ_SECONDS: ${{ inputs.seconds || '900' }}
+        run: ./Build/fuzz.sh quic demarshal
+      - name: Save corpus
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .build-native/fuzz/corpus
+          key: fuzz-corpus-${{ github.run_id }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: fuzz-findings
+          path: Artifacts/fuzz
+          retention-days: 30

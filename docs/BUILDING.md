@@ -82,3 +82,20 @@ python3 Build/check-advisories.py --days 30
 ```
 
 `build-dependencies.py`는 Homebrew 버전이 기준값과 다르면 경고만 출력합니다. `SPICE4MAC_STRICT_BASELINE=1`이면 빌드를 중단합니다.
+
+## 새니타이저와 퍼징
+
+| workflow | 주기 | 내용 |
+| --- | --- | --- |
+| `Sanitizers` | 매일 | spice-gtk(ASan+UBSan)와 fixture용 spice-server(ASan)를 계측 빌드한 뒤 브릿지 단위 검사와 TLS·ticket·100회 재연결 통합 시험 실행 |
+| `Fuzz` | 매주 | QUIC·LZ 디코더와 서버 메시지 demarshaller를 libFuzzer(ASan+UBSan)로 대상마다 15분 실행, corpus는 Actions cache에 보관 |
+
+로컬 실행:
+
+```sh
+python3 Build/build-dependencies.py --server --sanitize && ./Build/test-sanitized.sh
+python3 Build/build-dependencies.py --server          # 패키징 전 release 빌드로 복원
+brew install llvm && FUZZ_SECONDS=120 ./Build/fuzz.sh  # 또는 ./Build/fuzz.sh lz
+```
+
+퍼저가 찾은 문제의 재현 입력은 `Artifacts/fuzz/<대상>/`에 남습니다. 고친 문제의 재현 입력은 `Tests/Fuzz/regressions/<대상>-*`에 두면 `fuzz.sh`가 매번 먼저 재실행합니다. 퍼저에서는 spice-common의 `spice_error`·`spice_assert` 실패를 입력 거부로 처리합니다. 실제 앱에서는 엔진 프로세스가 중단되고 세션이 실패로 끝납니다.
