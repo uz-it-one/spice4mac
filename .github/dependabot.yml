@@ -1,0 +1,15 @@
+# Native sources, the Homebrew baseline and CVE checks are covered by
+# .github/workflows/dependency-updates.yml, which Dependabot cannot express.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ['*']
+  - package-ecosystem: pip
+    directory: /Build
+    schedule:
+      interval: monthly

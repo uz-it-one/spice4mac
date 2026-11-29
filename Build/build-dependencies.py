@@ -7,6 +7,23 @@ WORK = ROOT / '.build-native'
 PREFIX = WORK / 'prefix'
 LOCK = json.loads((ROOT / 'Dependencies/native-lock.json').read_text())
 
+def source_name(package):
+    """Versioned source folder of a pinned archive, e.g. 'json-glib' -> 'json-glib-1.10.0'."""
+    matches = [a['name'] for a in LOCK['archives'] if a['update']['package'] == package]
+    if len(matches) != 1: raise RuntimeError('Expected one pinned archive for '+package)
+    return matches[0]
+
+def baseline_drift(env):
+    """Homebrew bottles are not pinned; report (or with SPICE4MAC_STRICT_BASELINE=1, refuse) drift."""
+    drift = []
+    for module, expected in LOCK['system_pkg_config_baseline'].items():
+        found = subprocess.run(['pkg-config', '--modversion', module], env=env, capture_output=True, text=True).stdout.strip()
+        if found != expected: drift.append(f'{module}: baseline {expected}, found {found or "missing"}')
+    if drift:
+        message = 'Homebrew baseline drift (run Build/update-dependencies.py --baseline --apply to record it):\n  ' + '\n  '.join(drift)
+        if os.environ.get('SPICE4MAC_STRICT_BASELINE') == '1': raise RuntimeError(message)
+        print('WARNING:', message, flush=True)
+
 def run(args, **kw):
     print('+', ' '.join(map(str,args)), flush=True)
     subprocess.run(list(map(str,args)), check=True, **kw)
@@ -31,18 +48,17 @@ def main():
         if (source/'.gitmodules').exists(): run(['git','-C',source,'submodule','update','--init','--recursive'])
     venv=WORK/'venv'
     if not (venv/'bin/python3').exists(): run([sys.executable,'-m','venv',venv])
-    run([venv/'bin/pip','install','pyparsing==3.2.3','meson==1.10.1','ninja==1.13.0'])
+    run([venv/'bin/pip','install','--require-hashes','-r',ROOT/'Build/requirements-build.txt'])
     tools=WORK/'tools'
-    if not (tools/'bin/bison').exists():
-        source=WORK/'sources/bison-3.8.2'
-        run(['./configure','--prefix='+str(tools),'--disable-nls'],cwd=source)
+    # A stamp per versioned source rebuilds a tool when its pinned version changes.
+    for package,configure in [('bison',['--disable-nls']),('pkgconf',[])]:
+        name=source_name(package);stamp=tools/(name+'.built')
+        if stamp.exists():continue
+        source=WORK/'sources'/name
+        run(['./configure','--prefix='+str(tools)]+configure,cwd=source)
         run(['make','-j8'],cwd=source)
         run(['make','install'],cwd=source)
-    if not (tools/'bin/pkgconf').exists():
-        source=WORK/'sources/pkgconf-2.3.0'
-        run(['./configure','--prefix='+str(tools)],cwd=source)
-        run(['make','-j8'],cwd=source)
-        run(['make','install'],cwd=source)
+        stamp.write_text(name+'\n')
     if not (tools/'bin/pkg-config').exists(): (tools/'bin/pkg-config').symlink_to('pkgconf')
     sdk=pathlib.Path(subprocess.check_output(['xcrun','--show-sdk-path'],text=True).strip())
     zlib_header=(sdk/'usr/include/zlib.h').read_text()
@@ -60,10 +76,11 @@ def main():
     env.update(PATH=str(tools/'bin')+':'+str(venv/'bin')+':'+env['PATH'], MACOSX_DEPLOYMENT_TARGET=LOCK['deployment_target'],
                PKG_CONFIG_PATH=str(PREFIX/'lib/pkgconfig')+':'+str(PREFIX/'share/pkgconfig')+':/opt/homebrew/opt/openssl@3/lib/pkgconfig:/opt/homebrew/opt/libffi/lib/pkgconfig:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/lib/pkgconfig:/opt/homebrew/lib/pkgconfig:/opt/homebrew/share/pkgconfig',
                CFLAGS='-arch arm64 -mmacosx-version-min=26.0', LDFLAGS='-arch arm64 -mmacosx-version-min=26.0 -lobjc', CXXFLAGS='-arch arm64 -mmacosx-version-min=26.0')
-    jobs=[('spice-protocol',[]),('json-glib-1.10.0',['-Dintrospection=disabled','-Ddocumentation=disabled','-Dtests=false']),
+    jobs=[('spice-protocol',[]),(source_name('json-glib'),['-Dintrospection=disabled','-Ddocumentation=disabled','-Dtests=false']),
           ('spice-gtk',['-Dgtk=disabled','-Dwayland-protocols=disabled','-Dwebdav=disabled','-Dusbredir=disabled','-Dlibcap-ng=disabled','-Dpolkit=disabled','-Dintrospection=disabled','-Dvapi=disabled','-Dsasl=disabled','-Dsmartcard=disabled','-Degl=disabled','-Dgtk_doc=disabled','-Dcoroutine=gthread','-Dlz4=disabled','-Dgstreamer=disabled'])]
     if '--server' in sys.argv:
         jobs.append(('spice-server',['-Dgstreamer=no','-Dsasl=false','-Dsmartcard=disabled','-Dmanual=false','-Dtests=false','-Dlz4=false']))
+    baseline_drift(env)
     for name,opts in jobs:
         source=WORK/'sources'/name; build=WORK/('build-'+name)
         compile_options=['-Dc_args=-arch arm64 -mmacosx-version-min=26.0','-Dc_link_args=-arch arm64 -mmacosx-version-min=26.0 -lobjc']

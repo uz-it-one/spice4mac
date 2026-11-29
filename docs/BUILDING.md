@@ -38,3 +38,24 @@ git push origin 0.1.0
 수동 `workflow_dispatch`는 릴리스 전 빌드 검증용이며 **릴리스를 게시하지 않습니다**. 일반 branch push에는 실행하지 않습니다. 실패한 빌드는 릴리스를 공개하지 않고 로그를 Actions artifact에 남깁니다. 배포에는 job 범위의 `contents: write` 권한과 기본 GITHUB_TOKEN만 사용하며 별도 토큰이 필요하지 않습니다.
 
 현재 릴리스는 ad-hoc 서명이며 Developer ID 서명·공증은 수행하지 않습니다. 의존성 소스는 함께 배포하며, 기존 공개 릴리스 자산을 재실행으로 덮어쓰지 않습니다.
+
+## 의존성 업데이트 자동화
+
+| 대상 | 방식 |
+| --- | --- |
+| GitHub Actions(SHA 고정), Python 빌드 도구(`Build/requirements-build.txt`, 해시 고정) | Dependabot (`.github/dependabot.yml`) |
+| 네이티브 소스 tarball·git 커밋 (`Dependencies/native-lock.json`) | `Dependency updates` workflow, 매주 월요일 |
+| Homebrew 라이브러리 버전 (`system_pkg_config_baseline`) | 같은 workflow가 기준값과 실제 버전을 비교 |
+| 출시된 구성 요소의 신규 CVE | 같은 workflow가 NVD에서 조회해 triage 이슈 생성 |
+
+`Dependency updates` workflow는 `Build/update-dependencies.py --apply`로 같은 계열(`update.track`) 안의 새 버전과 upstream HEAD 커밋을 반영하고, 앱 빌드·전체 시험·ZIP 검증을 직접 실행한 뒤 `deps/native-updates` 브랜치의 pull request 하나를 열거나 갱신합니다. GITHUB_TOKEN으로 만든 pull request에서는 `CI`가 실행되지 않으므로 검증 결과를 본문에 기록하며, 자동 병합은 하지 않습니다. `Patches/`가 새 spice-gtk 커밋에 적용되지 않으면 그 커밋은 반영하지 않고 이슈를 엽니다. 저장소 설정의 **Actions → General → Allow GitHub Actions to create and approve pull requests**를 켜야 하며, `NVD_API_KEY` secret은 선택 사항입니다.
+
+로컬에서는 다음처럼 확인합니다.
+
+```sh
+python3 Build/update-dependencies.py --check
+python3 Build/update-dependencies.py --baseline
+python3 Build/check-advisories.py --days 30
+```
+
+`build-dependencies.py`는 Homebrew 버전이 기준값과 다르면 경고만 출력합니다. `SPICE4MAC_STRICT_BASELINE=1`이면 빌드를 중단합니다.

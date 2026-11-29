@@ -61,7 +61,9 @@ def main():
     ca=pathlib.Path('/opt/homebrew/etc/ca-certificates/cert.pem')
     if ca.exists():shutil.copy2(ca,RES/'ca-bundle.pem')
     licenses=RES/'Licenses';licenses.mkdir(exist_ok=True)
-    for name in ['spice-gtk','spice-protocol','json-glib-1.10.0']:
+    lock=json.loads((ROOT/'Dependencies/native-lock.json').read_text())
+    json_glib=next(a['name'] for a in lock['archives'] if a['update']['package']=='json-glib')
+    for name in ['spice-gtk','spice-protocol',json_glib]:
         folder=ROOT/'.build-native/sources'/name
         for filename in ['COPYING','LICENSE','COPYING.LIB']:
             if (folder/filename).exists():shutil.copy2(folder/filename,licenses/(name+'-'+filename))
