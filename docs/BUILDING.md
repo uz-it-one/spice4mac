@@ -13,10 +13,30 @@ python3 Build/archive-sources.py
 
 앱은 `dist/Spice4Mac.app`, CLI는 `dist/spice4mac`에 생성됩니다. 빌드 도구·네이티브 소스는 `.build-native`에 설치됩니다. Homebrew 전이 의존성의 버전은 설치 환경에 따라 달라질 수 있습니다. 바이너리별 아키텍처·최소 OS·소스 해시는 공개 경로 정보만 담은 `dist/native-audit.json`에 기록합니다. 번들에 포함된 라이브러리가 지원 최소 버전(macOS 26.0)보다 새 OS를 요구하면 패키징이 실패합니다. 의도적으로 최소 버전을 올릴 때만 `SPICE4MAC_ALLOW_MINIMUM_OS=27.0`처럼 지정하십시오.
 
+## 앱 구조와 프로토콜 엔진
+
+SPICE 서버 데이터는 앱 프로세스가 아니라 샌드박스 XPC 서비스에서 해석합니다.
+
+```
+Spice4Mac.app/Contents/
+  MacOS/Spice4MacApp                 UI, Metal 표시, Keychain·프로필, 클립보드 (SPICE 라이브러리 미링크)
+  Resources/ca-bundle.pem            CA를 지정하지 않은 TLS 연결에 쓰는 루트 인증서
+  XPCServices/org.spice4mac.client.engine.xpc/
+    MacOS/SpiceEngineService         bridge.c + spice-client-glib, 세션 하나당 프로세스 하나
+    Frameworks/*.dylib               spice-client-glib, GLib, OpenSSL, libjpeg, Opus, Pixman 등
+```
+
+- 엔진은 App Sandbox와 `com.apple.security.network.client`만 가집니다(`Build/SpiceEngine.entitlements`). 사용자 파일, Keychain, 클립보드, 장치에 접근할 수 없습니다.
+- 앱은 CA 파일을 직접 읽어 PEM으로 전달하고, 엔진이 보내는 모든 값을 다시 검증합니다(`Sources/EngineIPC`).
+- 엔진은 세션이 끝나거나 연결이 끊기면 종료합니다. 엔진이 비정상 종료되면 앱은 연결 실패로 표시합니다.
+- App Sandbox는 상위 앱의 `Contents/Frameworks`에서 라이브러리를 읽지 못하게 하므로, dylib은 엔진 번들 안에 둡니다. `Build/verify-app.py`는 엔타이틀먼트 구성과 앱 실행 파일이 SPICE 스택을 링크하지 않는지를 검사합니다.
+- XPC 서비스는 앱 번들 안에서만 실행됩니다. `swift run Spice4MacApp`처럼 번들 없이 실행하면 연결 시 엔진을 찾지 못해 실패하므로, `./Build/build-app.sh`로 만든 `dist/Spice4Mac.app`을 사용하십시오.
+
 GUI와 Metal 시험에는 로그인된 그래픽 세션이 필요합니다. 일반 CI의 필수 검사와 구분합니다.
 
 ```sh
 python3 Tests/Integration/run-gui.py
+python3 Tests/Integration/run-engine.py   # 세션 중 엔진 강제 종료 → 실패 보고·종료 확인
 SPICE_FIXTURE_WIDTH=3840 SPICE_FIXTURE_HEIGHT=2160 python3 Tests/Integration/run-display.py
 ```
 

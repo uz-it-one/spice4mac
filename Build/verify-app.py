@@ -18,14 +18,26 @@ def main():
         assert output(cli,'--version')=='spice4mac '+version()
         assert (folder/'README.md').read_bytes()==(ROOT/'README.md').read_bytes()
         assert (folder/'LICENSE').read_bytes()==(ROOT/'LICENSE').read_bytes()
-        frameworks=app/'Contents/Frameworks'
-        binaries=[cli,app/'Contents/MacOS/Spice4MacApp',*app.rglob('*.dylib')]
+        engine=app/'Contents/XPCServices/org.spice4mac.client.engine.xpc'
+        engine_binary=engine/'Contents/MacOS/SpiceEngineService'
+        assert engine_binary.is_file(),'Protocol engine missing'
+        # The engine runs sandboxed with exactly these entitlements.
+        entitlements=plistlib.loads(subprocess.check_output(['codesign','-d','--entitlements',':-',str(engine)],stderr=subprocess.DEVNULL))
+        assert entitlements=={'com.apple.security.app-sandbox':True,'com.apple.security.network.client':True},entitlements
+        assert plistlib.loads((engine/'Contents/Info.plist').read_bytes())['XPCService']['ServiceType']=='Application'
+        # Only the engine may load the SPICE stack (spice-client-glib, OpenSSL, GLib, decoders).
+        app_binary=app/'Contents/MacOS/Spice4MacApp'
+        outside=[d for d in output('otool','-L',app_binary).splitlines()[1:] if not d.strip().startswith(('/System/','/usr/lib/'))]
+        assert not outside,f'App executable links non-system libraries: {outside}'
+        assert not (app/'Contents/Frameworks').exists(),'Libraries outside the engine bundle'
+        binaries=[cli,app_binary,engine_binary,*app.rglob('*.dylib')]
         for binary in binaries:
+            frameworks=engine/'Contents/Frameworks'
             for line in output('otool','-L',binary).splitlines()[1:]:
                 dep=line.strip().split(' (compatibility')[0]
                 if dep.startswith(('/System/','/usr/lib/')):continue
                 assert dep.startswith('@rpath/'),f'External dependency: {binary.name}: {dep}'
                 name=dep.removeprefix('@rpath/')
                 assert (frameworks/name).is_file() or (binary.name==name and binary.suffix=='.dylib'),dep
-        print(f'Standalone ZIP verified: {len(binaries)} Mach-O files; no external third-party paths or JSON')
+        print(f'Standalone ZIP verified: {len(binaries)} Mach-O files; sandboxed engine with network-client only; app links no protocol libraries')
 if __name__=='__main__':main()
