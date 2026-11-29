@@ -11,16 +11,38 @@ on:
   schedule:
     - cron: '17 3 * * 1'
   workflow_dispatch:
+  # Pull requests that change the tooling only run it read-only (check job below).
+  pull_request:
+    paths:
+      - 'Build/update-dependencies.py'
+      - 'Build/check-advisories.py'
+      - 'Dependencies/**'
+      - '.github/workflows/dependency-updates.yml'
 defaults:
   run:
     shell: bash
 permissions:
   contents: read
 concurrency:
-  group: dependency-updates
+  group: dependency-updates-${{ github.ref }}
   cancel-in-progress: false
 jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check upstream versions (no changes applied)
+        run: python3 Build/update-dependencies.py --check
+      - name: Query recent CVEs (no issue opened)
+        env:
+          NVD_API_KEY: ${{ secrets.NVD_API_KEY }}
+        run: python3 Build/check-advisories.py --days 8
   native:
+    if: github.event_name != 'pull_request'
     runs-on: macos-26
     timeout-minutes: 90
     permissions:
@@ -114,6 +136,7 @@ jobs:
           path: Artifacts/*
           retention-days: 14
   advisories:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

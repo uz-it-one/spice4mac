@@ -88,7 +88,9 @@ python3 Build/check-advisories.py --days 30
 | workflow | 주기 | 내용 |
 | --- | --- | --- |
 | `Sanitizers` | 매일 | spice-gtk(ASan+UBSan)와 fixture용 spice-server(ASan)를 계측 빌드한 뒤 브릿지 단위 검사와 TLS·ticket·100회 재연결 통합 시험 실행 |
-| `Fuzz` | 매주 | QUIC·LZ 디코더와 서버 메시지 demarshaller를 libFuzzer(ASan+UBSan)로 대상마다 15분 실행, corpus는 Actions cache에 보관 |
+| `Fuzz` | 매주 | QUIC 디코더와 서버 메시지 demarshaller를 libFuzzer(ASan+UBSan)로 대상마다 15분 실행, corpus는 Actions cache에 보관. LZ 대상은 로컬에서 `./Build/fuzz.sh lz`로 실행 |
+
+관련 파일을 바꾼 pull request에서도 실행합니다. `Sanitizers`는 전체를, `Fuzz`는 대상마다 2분을, `Dependency updates`는 바꾸지 않고 확인만 합니다.
 
 로컬 실행:
 

@@ -11,14 +11,22 @@ on:
       seconds:
         description: Seconds per fuzz target
         default: '900'
+  # A short run on pull requests that change the harnesses or the protocol sources.
+  pull_request:
+    paths:
+      - 'Tests/Fuzz/**'
+      - 'Build/fuzz.sh'
+      - 'Patches/**'
+      - 'Dependencies/**'
+      - '.github/workflows/fuzz.yml'
 defaults:
   run:
     shell: bash
 permissions:
   contents: read
 concurrency:
-  group: fuzz
-  cancel-in-progress: false
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   fuzz:
     runs-on: macos-26
@@ -50,10 +58,10 @@ jobs:
           restore-keys: fuzz-corpus-
       - name: Fuzz
         env:
-          FUZZ_SECONDS: ${{ inputs.seconds || '900' }}
+          FUZZ_SECONDS: ${{ github.event_name == 'pull_request' && '120' || inputs.seconds || '900' }}
         run: ./Build/fuzz.sh quic demarshal
       - name: Save corpus
-        if: always()
+        if: always() && github.event_name != 'pull_request'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .build-native/fuzz/corpus
