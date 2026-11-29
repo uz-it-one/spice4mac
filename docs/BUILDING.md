@@ -1,6 +1,6 @@
 # 빌드 및 릴리스
 
-Apple Silicon, macOS 26 이상, macOS 26 SDK 이상이 포함된 Xcode, Python 3.12 이상과 Homebrew가 필요합니다. 개발 의존성은 `Brewfile`, SPICE/GStreamer 소스와 패치의 고정 버전은 `Dependencies/native-lock.json`에서 확인할 수 있습니다.
+Apple Silicon, macOS 26 이상, macOS 26 SDK 이상이 포함된 Xcode, Python 3.12 이상과 Homebrew가 필요합니다. 개발 의존성은 `Brewfile`, SPICE 소스와 패치의 고정 버전은 `Dependencies/native-lock.json`에서 확인할 수 있습니다.
 
 ```sh
 brew bundle --file Brewfile

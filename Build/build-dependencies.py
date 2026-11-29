@@ -61,9 +61,7 @@ def main():
                PKG_CONFIG_PATH=str(PREFIX/'lib/pkgconfig')+':'+str(PREFIX/'share/pkgconfig')+':/opt/homebrew/opt/openssl@3/lib/pkgconfig:/opt/homebrew/opt/libffi/lib/pkgconfig:/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/usr/lib/pkgconfig:/opt/homebrew/lib/pkgconfig:/opt/homebrew/share/pkgconfig',
                CFLAGS='-arch arm64 -mmacosx-version-min=26.0', LDFLAGS='-arch arm64 -mmacosx-version-min=26.0 -lobjc', CXXFLAGS='-arch arm64 -mmacosx-version-min=26.0')
     jobs=[('spice-protocol',[]),('json-glib-1.10.0',['-Dintrospection=disabled','-Ddocumentation=disabled','-Dtests=false']),
-          ('gstreamer-1.26.0',['-Dintrospection=disabled','-Dtests=disabled','-Dexamples=disabled','-Dbenchmarks=disabled','-Dgst_debug=false','-Dnls=disabled']),
-          ('gst-plugins-base-1.26.0',['-Dintrospection=disabled','-Dtests=disabled','-Dexamples=disabled','-Dgl=disabled','-Dorc=disabled','-Dnls=disabled']),
-          ('spice-gtk',['-Dgtk=disabled','-Dwayland-protocols=disabled','-Dwebdav=disabled','-Dusbredir=disabled','-Dlibcap-ng=disabled','-Dpolkit=disabled','-Dintrospection=disabled','-Dvapi=disabled','-Dsasl=disabled','-Dsmartcard=disabled','-Degl=disabled','-Dgtk_doc=disabled','-Dcoroutine=gthread','-Dlz4=disabled'])]
+          ('spice-gtk',['-Dgtk=disabled','-Dwayland-protocols=disabled','-Dwebdav=disabled','-Dusbredir=disabled','-Dlibcap-ng=disabled','-Dpolkit=disabled','-Dintrospection=disabled','-Dvapi=disabled','-Dsasl=disabled','-Dsmartcard=disabled','-Degl=disabled','-Dgtk_doc=disabled','-Dcoroutine=gthread','-Dlz4=disabled','-Dgstreamer=disabled'])]
     if '--server' in sys.argv:
         jobs.append(('spice-server',['-Dgstreamer=no','-Dsasl=false','-Dsmartcard=disabled','-Dmanual=false','-Dtests=false','-Dlz4=false']))
     for name,opts in jobs:

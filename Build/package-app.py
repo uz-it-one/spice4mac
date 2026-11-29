@@ -24,12 +24,6 @@ def main():
     for p in [APP/'Contents/MacOS',FW,RES]:p.mkdir(parents=True,exist_ok=True)
     binary=ROOT/'.build/release/Spice4MacApp'; target=APP/'Contents/MacOS/Spice4MacApp';shutil.copy2(binary,target)
     queue=[(binary,target)];mapped={};audit=[]
-    # Core/app/video conversion plugins enable baseline GStreamer streams. MJPEG also has the built-in SPICE decoder.
-    pluginpath=ROOT/'.build-native/prefix/lib/gstreamer-1.0'
-    for name in ['libgstcoreelements.dylib','libgstapp.dylib','libgstvideoconvertscale.dylib','libgstplayback.dylib','libgsttypefindfunctions.dylib']:
-        src=pluginpath/name
-        if src.exists():
-            dest=RES/'gstreamer-1.0'/name;dest.parent.mkdir(exist_ok=True);shutil.copy2(src,dest);queue.append((src,dest))
     for original,dest in queue:
         dest.chmod(dest.stat().st_mode | 0o200)
         for dep in dependencies(original):
@@ -47,7 +41,6 @@ def main():
         for rpath in set(rpaths(dest)):
             if not rpath.startswith('@'):run(['install_name_tool','-delete_rpath',rpath,dest])
         if dest==target:run(['install_name_tool','-add_rpath','@executable_path/../Frameworks',dest])
-        if dest.parent.name=='gstreamer-1.0':run(['install_name_tool','-add_rpath','@loader_path/../../Frameworks',dest])
         load=run(['otool','-l',dest]);versions=re.findall(r'\bminos ([\d.]+)',load)
         arch=run(['lipo','-archs',dest]).strip()
         if 'arm64' not in arch:raise RuntimeError('Not arm64: '+str(dest))
@@ -68,7 +61,7 @@ def main():
     ca=pathlib.Path('/opt/homebrew/etc/ca-certificates/cert.pem')
     if ca.exists():shutil.copy2(ca,RES/'ca-bundle.pem')
     licenses=RES/'Licenses';licenses.mkdir(exist_ok=True)
-    for name in ['spice-gtk','spice-protocol','gstreamer-1.26.0','gst-plugins-base-1.26.0','json-glib-1.10.0']:
+    for name in ['spice-gtk','spice-protocol','json-glib-1.10.0']:
         folder=ROOT/'.build-native/sources'/name
         for filename in ['COPYING','LICENSE','COPYING.LIB']:
             if (folder/filename).exists():shutil.copy2(folder/filename,licenses/(name+'-'+filename))

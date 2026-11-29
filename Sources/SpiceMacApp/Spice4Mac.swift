@@ -9,10 +9,6 @@ import SessionCore
 enum Spice4Mac {
     static func configureBundledRuntime() {
         if let resources = Bundle.main.resourceURL, Bundle.main.bundleURL.pathExtension == "app" {
-            let plugins = resources.appendingPathComponent("gstreamer-1.0").path
-            setenv("GST_PLUGIN_SYSTEM_PATH_1_0", plugins, 1)
-            setenv("GST_PLUGIN_PATH_1_0", "", 1)
-            setenv("GST_REGISTRY_FORK", "no", 1)
             if FileManager.default.fileExists(atPath: resources.appendingPathComponent("ca-bundle.pem").path) { setenv("SSL_CERT_FILE", resources.appendingPathComponent("ca-bundle.pem").path, 1) }
         }
     }

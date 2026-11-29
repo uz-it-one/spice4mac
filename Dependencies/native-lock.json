@@ -3,16 +3,6 @@
   "architecture": "arm64",
   "archives": [
     {
-      "name": "gst-plugins-base-1.26.0",
-      "url": "https://gstreamer.freedesktop.org/src/gst-plugins-base/gst-plugins-base-1.26.0.tar.xz",
-      "sha256": "e23189fbed2ec486690382d1055c19eeaf5aae3e95e2576fc4c884d96a90e69e"
-    },
-    {
-      "name": "gstreamer-1.26.0",
-      "url": "https://gstreamer.freedesktop.org/src/gstreamer/gstreamer-1.26.0.tar.xz",
-      "sha256": "1b2ee4028010c25b776effa7c396c7e3e1861b60b9417e416f4914abcdff279f"
-    },
-    {
       "name": "json-glib-1.10.0",
       "url": "https://download.gnome.org/sources/json-glib/1.10/json-glib-1.10.0.tar.xz",
       "sha256": "1bca8d66d96106ecc147df3133b95a5bb784f1fa6f15d06dd7c1a8fb4a10af7b"
@@ -66,6 +56,10 @@
     {
       "path": "Patches/spice-gtk-no-audio-manager.patch",
       "sha256": "250fdeab30602d887b66c66b17a12685e770bb43e6bcb3feca12ab433e9a7c74"
+    },
+    {
+      "path": "Patches/spice-gtk-optional-gstreamer.patch",
+      "sha256": "3dc7cc1ac234e0a80cdd8f95e70cb4f9240f4959aec2ff6ae5aa2c3b17e73b49"
     }
   ]
 }

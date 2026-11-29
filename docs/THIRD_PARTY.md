@@ -6,7 +6,7 @@ Spice4Mac의 자체 코드는 MIT License를 따르며, 포함된 외부 라이�
 
 | 구성 요소 | 라이선스 | 비고 |
 | --- | --- | --- |
-| spice-client-glib (spice-gtk), GLib, GStreamer, gst-plugins-base, JSON-GLib, libintl (gettext) | LGPL-2.1-or-later | 동적 링크 |
+| spice-client-glib (spice-gtk), GLib, JSON-GLib, libintl (gettext) | LGPL-2.1-or-later | 동적 링크 |
 | Pixman | MIT 계열 | |
 | OpenSSL 3 | Apache-2.0 | |
 | Opus | BSD-3-Clause | 포함 고지 적용 |
