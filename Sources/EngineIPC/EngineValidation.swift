@@ -1,4 +1,5 @@
 import Foundation
+import IOSurface
 
 /// Limits shared by the engine and the app. They match the bridge's own bounds, so a
 /// well-behaved engine never trips them; the app enforces them again because the engine
@@ -13,7 +14,11 @@ public enum EngineLimits {
     public static let clipboardUpdatesPerSecond = 4
     /// Frames are flow-controlled separately; this bounds everything else.
     public static let eventsPerSecond = 10_000
-    public static let framesInFlight = 2
+    /// Surfaces per ring: one on screen, one queued for the GPU, one being written.
+    public static let surfacesPerRing = 3
+    public static let maxSurfacesPerRing = 4
+    /// IOSurface pixel format 'BGRA'.
+    public static let surfacePixelFormat: OSType = 0x4247_5241
 }
 
 public enum EngineValidation {
@@ -39,6 +44,12 @@ public enum EngineValidation {
         guard surface(width: width, height: height), x >= 0, y >= 0, w >= 1, h >= 1,
               x <= width - w, y <= height - h else { return false }
         return byteCount == w * h * 4
+    }
+
+    /// A shared surface must match its ring's size and layout, so the app's reads stay in bounds.
+    public static func sharedSurface(width: Int, height: Int, pixelFormat: OSType, bytesPerElement: Int, bytesPerRow: Int, allocationSize: Int) -> Bool {
+        surface(width: width, height: height) && pixelFormat == EngineLimits.surfacePixelFormat && bytesPerElement == 4
+            && bytesPerRow >= width * 4 && bytesPerRow <= width * 4 + 4096 && allocationSize >= bytesPerRow * height
     }
 
     public static func cursor(width: Int, height: Int, hotX: Int, hotY: Int, byteCount: Int) -> Bool {

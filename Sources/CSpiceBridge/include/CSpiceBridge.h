@@ -22,6 +22,9 @@ void sf_button(SFSession *, int button, int pressed, int buttons);
 void sf_release_keys(SFSession *);
 void sf_resolution(SFSession *, int width, int height);
 void sf_clipboard(SFSession *, const uint8_t *text, size_t size);
+/* Re-presents the current surface (SF_DIRTY with at least this region, then SF_FRAME), for a
+   consumer that had to skip a frame because it had nowhere to put the pixels. */
+void sf_refresh(SFSession *, int x, int y, int width, int height);
 const char *sf_backend_version(void);
 #ifdef __cplusplus
 }

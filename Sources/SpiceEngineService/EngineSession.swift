@@ -1,14 +1,16 @@
 import Foundation
+import IOSurface
 import CSpiceBridge
 import EngineIPC
 
 /// One SPICE session inside the sandboxed engine process.
 ///
-/// Bridge callbacks arrive on the protocol thread with borrowed buffers. Each one is copied
-/// and handed to `outbox`, a serial queue that owns all event delivery, so the app sees events
-/// in protocol order. Frames are coalesced into a shadow surface: at most
-/// `EngineLimits.framesInFlight` regions are unacknowledged, and changes made meanwhile are
-/// merged into the next region sent.
+/// Bridge callbacks arrive on the protocol thread with borrowed buffers; events are handed to
+/// `outbox`, a serial queue that owns delivery, so the app sees them in protocol order.
+/// Frames go through a ring of IOSurfaces shared with the app: each frame is written into a
+/// surface the app has released (only the region that surface is missing), and the app reads
+/// it in place. When every surface is held, the change is remembered and the bridge is asked
+/// to present again as soon as one comes back.
 final class EngineSession: NSObject, EngineCommands, @unchecked Sendable {
     private let connection: NSXPCConnection
     private let outbox = DispatchQueue(label: "org.spice4mac.engine.outbox")
@@ -18,10 +20,11 @@ final class EngineSession: NSObject, EngineCommands, @unchecked Sendable {
     private var stopReply: (() -> Void)?
     // Protocol thread only.
     private var announced: (x: Int, y: Int, w: Int, h: Int)?
-    // Outbox only.
-    private var shadow = [UInt8](), width = 0, height = 0
-    private var pending: (x0: Int, y0: Int, x1: Int, y1: Int)?
-    private var inFlight = 0
+    // Guarded by `lock`: the surface ring (written on the protocol thread, released from XPC).
+    private struct Slot { let surface: IOSurface; var held = false; var stale: Box? = nil }
+    private var ring: [Slot] = [], ringGeneration: UInt32 = 0, width = 0, height = 0
+    /// Changes no surface received because all were held.
+    private var missed: Box?
 
     init(connection: NSXPCConnection) { self.connection = connection }
 
@@ -56,6 +59,14 @@ final class EngineSession: NSObject, EngineCommands, @unchecked Sendable {
     func button(_ button: Int32, pressed: Bool, buttons: Int32) { withHandle { sf_button($0, button, pressed ? 1 : 0, buttons) } }
     func releaseKeys() { withHandle { sf_release_keys($0) } }
     func resolution(width: Int32, height: Int32) { withHandle { sf_resolution($0, width, height) } }
+    func release(generation: UInt32, index: Int32) {
+        lock.lock()
+        guard generation == ringGeneration, ring.indices.contains(Int(index)) else { lock.unlock(); return }
+        ring[Int(index)].held = false
+        let pending = missed, h = handle
+        lock.unlock()
+        if let pending, let h { sf_refresh(h, Int32(pending.x0), Int32(pending.y0), Int32(pending.x1 - pending.x0), Int32(pending.y1 - pending.y0)) }
+    }
     func clipboard(_ text: Data) {
         guard text.count <= EngineLimits.maxClipboardBytes else { return }
         withHandle { h in text.withUnsafeBytes { sf_clipboard(h, $0.bindMemory(to: UInt8.self).baseAddress, text.count) } }
@@ -108,10 +119,8 @@ final class EngineSession: NSObject, EngineCommands, @unchecked Sendable {
         case Int(SF_AUDIO_STOP): outbox.async { self.events?.audioStop() }
         case Int(SF_CLEAR):
             announced = nil
-            outbox.async { [self] in
-                shadow = []; width = 0; height = 0; pending = nil
-                events?.cleared()
-            }
+            lock.lock(); ring = []; width = 0; height = 0; missed = nil; lock.unlock()
+            outbox.async { self.events?.cleared() }
         case Int(SF_DESTROYED):
             Unmanaged.passUnretained(self).release()
             finish()
@@ -119,53 +128,59 @@ final class EngineSession: NSObject, EngineCommands, @unchecked Sendable {
         }
     }
 
-    /// Copies the announced region out of the borrowed frame and merges it into the shadow.
+    /// Writes the borrowed frame into a free shared surface and presents it.
     private func frame(width w: Int, height h: Int, stride: Int, bytes: UnsafePointer<UInt8>?, size: Int) {
         guard let bytes, EngineValidation.surface(width: w, height: h), stride >= w * 4, size >= stride * h else { return }
-        var rect = announced ?? (0, 0, w, h)
+        let full = Box(x0: 0, y0: 0, x1: w, y1: h)
+        var dirty = announced.map { Box(x0: $0.x, y0: $0.y, x1: $0.x + $0.w, y1: $0.y + $0.h).clamped(to: full) } ?? full
         announced = nil
-        let x0 = max(0, min(rect.x, w)), y0 = max(0, min(rect.y, h))
-        rect = (x0, y0, max(0, min(rect.x + rect.w, w) - x0), max(0, min(rect.y + rect.h, h) - y0))
-        if rect.w == 0 || rect.h == 0 { rect = (0, 0, w, h) }
-        let row = rect.w * 4
-        var region = Data(count: row * rect.h)
-        region.withUnsafeMutableBytes { dst in
-            for y in 0..<rect.h { memcpy(dst.baseAddress! + y * row, bytes + (rect.y + y) * stride + rect.x * 4, row) }
+        if dirty.isEmpty { dirty = full }
+        lock.lock()
+        if w != width || h != height || ring.isEmpty {
+            let surfaces = (0..<EngineLimits.surfacesPerRing).compactMap { _ in
+                IOSurface(properties: [.width: w, .height: h, .bytesPerElement: 4, .pixelFormat: EngineLimits.surfacePixelFormat])
+            }
+            guard surfaces.count == EngineLimits.surfacesPerRing else {
+                lock.unlock()
+                outbox.async { self.events?.failure("Unable to allocate display surfaces.") }
+                return
+            }
+            ringGeneration &+= 1; width = w; height = h; missed = nil
+            ring = surfaces.map { Slot(surface: $0, stale: full) }
+            let generation = ringGeneration
+            outbox.async { self.events?.surfaces(generation: generation, width: Int32(w), height: Int32(h), surfaces: surfaces) }
         }
-        let r = rect
-        outbox.async { [self] in
-            if width != w || height != h {
-                shadow = [UInt8](repeating: 0, count: w * h * 4); width = w; height = h
-                pending = (0, 0, w, h)
-            }
-            shadow.withUnsafeMutableBytes { dst in
-                region.withUnsafeBytes { src in
-                    for y in 0..<r.h { memcpy(dst.baseAddress! + ((r.y + y) * w + r.x) * 4, src.baseAddress! + y * row, row) }
-                }
-            }
-            let merged = pending.map { (min($0.x0, r.x), min($0.y0, r.y), max($0.x1, r.x + r.w), max($0.y1, r.y + r.h)) }
-            pending = merged ?? (r.x, r.y, r.x + r.w, r.y + r.h)
-            sendPending()
+        if let previous = missed { dirty = dirty.union(previous); missed = nil }
+        guard let index = ring.firstIndex(where: { !$0.held }) else {
+            // Every surface is on screen or queued: remember the change for the next release.
+            missed = dirty
+            for i in ring.indices { ring[i].stale = ring[i].stale.map { $0.union(dirty) } ?? dirty }
+            lock.unlock()
+            return
+        }
+        let region = (ring[index].stale.map { $0.union(dirty) } ?? dirty).clamped(to: full)
+        let surface = ring[index].surface
+        surface.lock(options: [], seed: nil)
+        let base = surface.baseAddress, rowBytes = surface.bytesPerRow, length = (region.x1 - region.x0) * 4
+        for y in region.y0..<region.y1 { memcpy(base + y * rowBytes + region.x0 * 4, bytes + y * stride + region.x0 * 4, length) }
+        surface.unlock(options: [], seed: nil)
+        ring[index].held = true; ring[index].stale = nil
+        for i in ring.indices where i != index { ring[i].stale = ring[i].stale.map { $0.union(dirty) } ?? dirty }
+        let generation = ringGeneration
+        lock.unlock()
+        let d = dirty
+        outbox.async {
+            self.events?.present(generation: generation, index: Int32(index), x: Int32(d.x0), y: Int32(d.y0), w: Int32(d.x1 - d.x0), h: Int32(d.y1 - d.y0))
         }
     }
+}
 
-    /// Outbox only.
-    private func sendPending() {
-        guard inFlight < EngineLimits.framesInFlight, let p = pending, width > 0, let events else { return }
-        pending = nil
-        let w = p.x1 - p.x0, h = p.y1 - p.y0, row = w * 4
-        var pixels = Data(count: row * h)
-        pixels.withUnsafeMutableBytes { dst in
-            shadow.withUnsafeBytes { src in
-                for y in 0..<h { memcpy(dst.baseAddress! + y * row, src.baseAddress! + ((p.y0 + y) * width + p.x0) * 4, row) }
-            }
-        }
-        inFlight += 1
-        events.frame(width: Int32(width), height: Int32(height), x: Int32(p.x0), y: Int32(p.y0), w: Int32(w), h: Int32(h), pixels: pixels) { [weak self] in
-            guard let self else { return }
-            self.outbox.async { self.inFlight -= 1; self.sendPending() }
-        }
-    }
+/// Half-open pixel box [x0, x1) × [y0, y1).
+private struct Box {
+    var x0, y0, x1, y1: Int
+    var isEmpty: Bool { x1 <= x0 || y1 <= y0 }
+    func union(_ o: Box) -> Box { isEmpty ? o : o.isEmpty ? self : Box(x0: min(x0, o.x0), y0: min(y0, o.y0), x1: max(x1, o.x1), y1: max(y1, o.y1)) }
+    func clamped(to b: Box) -> Box { Box(x0: max(x0, b.x0), y0: max(y0, b.y0), x1: min(x1, b.x1), y1: min(y1, b.y1)) }
 }
 
 private let engineCallback: @convention(c) (UnsafeMutableRawPointer?, Int32, Int32, Int32, Int32, Int32, UnsafePointer<UInt8>?, Int) -> Void = { context, event, a, b, c, d, bytes, size in

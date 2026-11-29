@@ -1,5 +1,6 @@
 import Foundation
 import EngineIPC
+import IOSurface
 
 /// What the app learns from the protocol engine, after validation. Internal so tests can
 /// drive `NativeSession` without an engine process.
@@ -36,6 +37,10 @@ final class EngineClient {
         connection.interruptionHandler = { [weak self] in Task { @MainActor in self?.ended() } }
         connection.invalidationHandler = { [weak self] in Task { @MainActor in self?.ended() } }
         receiver.misbehaved = { [weak self] in Task { @MainActor in self?.connection.invalidate() } }
+        // Leases end on whichever thread drops the last frame; the proxy is thread-safe.
+        receiver.releaseSurface = { [weak connection] generation, index in
+            (connection?.remoteObjectProxy as? EngineCommands)?.release(generation: generation, index: index)
+        }
         connection.resume()
     }
 
@@ -73,21 +78,22 @@ final class EngineClient {
     }
 }
 
-/// Receives engine events on the connection's queue, validates them, rebuilds the remote
-/// surface from frame regions and forwards results to the main actor in arrival order.
+/// Receives engine events on the connection's queue, validates them (including the shared
+/// surfaces' layout) and forwards results to the main actor in arrival order.
 final class EngineReceiver: NSObject, EngineEvents, @unchecked Sendable {
     private weak var owner: NativeSession?
     private let epoch: UUID
     private let clipboardEnabled: Bool
     var misbehaved: (() -> Void)?
+    var releaseSurface: ((UInt32, Int32) -> Void)?
     private let lock = NSLock()
     private var detached = false
     private var events = RateLimiter(perSecond: EngineLimits.eventsPerSecond)
     private var clipboardUpdates = RateLimiter(perSecond: EngineLimits.clipboardUpdatesPerSecond)
     private var audioChannels = 0
     private var audioPending = 0
-    // The full remote surface, updated from frame regions.
-    private var canvas = Data(), width = 0, height = 0
+    // The engine's current ring of shared surfaces.
+    private var ring: [IOSurface] = [], ringGeneration: UInt32 = 0, width = 0, height = 0
     private var pending: RemoteFrame?
     private var scheduled = false
     private var count: UInt64 = UInt64.random(in: 1...(UInt64.max / 2))
@@ -139,7 +145,7 @@ final class EngineReceiver: NSObject, EngineEvents, @unchecked Sendable {
     }
     func cleared() {
         guard admit() else { return }
-        lock.lock(); canvas = Data(); width = 0; height = 0; pending = nil; lock.unlock()
+        lock.lock(); ring = []; width = 0; height = 0; pending = nil; lock.unlock()
         deliver(.cleared)
     }
     func cursor(width: Int32, height: Int32, hotX: Int32, hotY: Int32, pixels: Data) {
@@ -190,28 +196,37 @@ final class EngineReceiver: NSObject, EngineEvents, @unchecked Sendable {
         deliver(.audioStop)
     }
 
-    func frame(width: Int32, height: Int32, x: Int32, y: Int32, w: Int32, h: Int32, pixels: Data, reply: @escaping () -> Void) {
-        defer { reply() }
-        lock.lock(); let isDetached = detached; lock.unlock()
-        guard !isDetached else { return }
-        let (sw, sh, rx, ry, rw, rh) = (Int(width), Int(height), Int(x), Int(y), Int(w), Int(h))
-        guard EngineValidation.frame(width: sw, height: sh, x: rx, y: ry, w: rw, h: rh, byteCount: pixels.count) else { return reject("frame") }
+    func surfaces(generation: UInt32, width: Int32, height: Int32, surfaces: [IOSurface]) {
+        guard admit() else { return }
+        let (w, h) = (Int(width), Int(height))
+        guard (1...EngineLimits.maxSurfacesPerRing).contains(surfaces.count), surfaces.allSatisfy({
+            $0.width == w && $0.height == h && EngineValidation.sharedSurface(width: w, height: h, pixelFormat: $0.pixelFormat,
+                bytesPerElement: $0.bytesPerElement, bytesPerRow: $0.bytesPerRow, allocationSize: $0.allocationSize)
+        }) else { return reject("display surface") }
+        lock.lock(); ring = surfaces; ringGeneration = generation; self.width = w; self.height = h; pending = nil; lock.unlock()
+    }
+
+    func present(generation: UInt32, index: Int32, x: Int32, y: Int32, w: Int32, h: Int32) {
+        guard admit() else { return }
         lock.lock()
-        var dirty = PixelRect(x: rx, y: ry, width: rw, height: rh)
-        if sw != self.width || sh != self.height {
-            canvas = Data(count: sw * sh * 4); self.width = sw; self.height = sh
-            dirty = .full(width: sw, height: sh)
+        guard generation == ringGeneration, ring.indices.contains(Int(index)) else {
+            lock.unlock()
+            // A frame from a ring the app already replaced: hand it straight back.
+            releaseSurface?(generation, index)
+            return
         }
-        let row = rw * 4, stride = sw * 4
-        canvas.withUnsafeMutableBytes { dst in
-            pixels.withUnsafeBytes { src in
-                for line in 0..<rh { memcpy(dst.baseAddress! + (ry + line) * stride + rx * 4, src.baseAddress! + line * row, row) }
-            }
+        let (sw, sh) = (width, height)
+        guard EngineValidation.frame(width: sw, height: sh, x: Int(x), y: Int(y), w: Int(w), h: Int(h), byteCount: Int(w) * Int(h) * 4) else {
+            lock.unlock(); return reject("frame")
         }
+        let release = releaseSurface
+        let lease = SurfaceLease { release?(generation, index) }
+        var dirty = PixelRect(x: Int(x), y: Int(y), width: Int(w), height: Int(h))
         count &+= 1
-        // A frame not yet taken by the main thread is replaced, so carry its region forward.
-        if let previous = pending { dirty = previous.width == sw && previous.height == sh ? previous.dirty.union(dirty) : .full(width: sw, height: sh) }
-        pending = RemoteFrame(width: sw, height: sh, stride: stride, pixels: canvas, generation: count, dirty: dirty)
+        // A frame not yet taken by the main thread is replaced (its surface returns to the
+        // engine with it), so carry its region forward.
+        if let previous = pending { dirty = previous.dirty.union(dirty) }
+        pending = RemoteFrame(surface: ring[Int(index)], width: sw, height: sh, lease: lease, generation: count, dirty: dirty)
         let shouldSchedule = !scheduled; scheduled = true
         lock.unlock()
         guard shouldSchedule else { return }

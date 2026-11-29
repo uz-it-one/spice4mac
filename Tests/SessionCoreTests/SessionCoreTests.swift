@@ -1,4 +1,5 @@
 import XCTest
+import IOSurface
 import Combine
 import ConnectionCore
 @testable import SessionCore
@@ -103,20 +104,48 @@ final class SessionCoreTests: XCTestCase {
     /// Lets main-queue deliveries from the receiver run.
     @MainActor private func settle() async { for _ in 0..<20 { try? await Task.sleep(nanoseconds: 5_000_000) } }
 
-    @MainActor func testEngineFrameRegionsRebuildTheSurface() async {
+    private func makeSurface(width: Int, height: Int, fill: UInt8) -> IOSurface {
+        let surface = IOSurface(properties: [.width: width, .height: height, .bytesPerElement: 4, .pixelFormat: EngineLimits.surfacePixelFormat])!
+        surface.lock(options: [], seed: nil); memset(surface.baseAddress, Int32(fill), surface.allocationSize); surface.unlock(options: [], seed: nil)
+        return surface
+    }
+
+    @MainActor func testSharedSurfacesArePresentedAndReturnedWhenReleased() async {
         let session = NativeSession()
         let receiver = EngineReceiver(owner: session, epoch: session.epoch, clipboard: false)
-        var acks = 0
-        receiver.frame(width: 4, height: 2, x: 0, y: 0, w: 4, h: 2, pixels: Data(repeating: 1, count: 32)) { acks += 1 }
+        var released: [String] = []
+        let lock = NSLock()
+        receiver.releaseSurface = { generation, index in lock.lock(); released.append("\(generation):\(index)"); lock.unlock() }
+        let ring = [makeSurface(width: 4, height: 2, fill: 1), makeSurface(width: 4, height: 2, fill: 2), makeSurface(width: 4, height: 2, fill: 3)]
+        receiver.surfaces(generation: 7, width: 4, height: 2, surfaces: ring)
+        receiver.present(generation: 7, index: 1, x: 0, y: 0, w: 4, h: 2)
         await settle()
-        receiver.frame(width: 4, height: 2, x: 2, y: 1, w: 1, h: 1, pixels: Data([9, 9, 9, 9])) { acks += 1 }
+        XCTAssertTrue(session.frame?.surface === ring[1])
+        XCTAssertEqual(session.frame?.pixels.first, 2, "pixels are read from the shared surface")
+        XCTAssertEqual(session.frame?.stride, ring[1].bytesPerRow)
+        XCTAssertTrue(released.isEmpty, "the current frame keeps its surface")
+        receiver.present(generation: 7, index: 2, x: 1, y: 1, w: 1, h: 1)
         await settle()
-        XCTAssertEqual(acks, 2, "every frame is acknowledged")
-        let frame = session.frame
-        XCTAssertEqual(frame?.width, 4); XCTAssertEqual(frame?.stride, 16)
-        XCTAssertEqual(frame?.dirty, PixelRect(x: 2, y: 1, width: 1, height: 1))
-        XCTAssertEqual(frame.map { Array($0.pixels[(1 * 16 + 2 * 4)..<(1 * 16 + 3 * 4)]) }, [9, 9, 9, 9])
-        XCTAssertEqual(frame?.pixels.first, 1)
+        XCTAssertTrue(session.frame?.surface === ring[2])
+        XCTAssertEqual(session.frame?.dirty, PixelRect(x: 1, y: 1, width: 1, height: 1))
+        XCTAssertEqual(released, ["7:1"], "a replaced frame hands its surface back")
+        receiver.present(generation: 6, index: 0, x: 0, y: 0, w: 4, h: 2)
+        await settle()
+        XCTAssertTrue(session.frame?.surface === ring[2], "frames from an older ring are not shown")
+        XCTAssertEqual(released, ["7:1", "6:0"], "and are handed straight back")
+        session.disconnect()
+        XCTAssertEqual(released, ["7:1", "6:0", "7:2"], "dropping the current frame returns its surface")
+    }
+
+    @MainActor func testSurfacesWithTheWrongLayoutStopTheSession() async {
+        let session = NativeSession()
+        let receiver = EngineReceiver(owner: session, epoch: session.epoch, clipboard: false)
+        var stopped = false
+        receiver.misbehaved = { stopped = true }
+        receiver.surfaces(generation: 1, width: 8, height: 2, surfaces: [makeSurface(width: 4, height: 2, fill: 0)])
+        await settle()
+        XCTAssertTrue(stopped, "a surface smaller than announced would let reads run past it")
+        XCTAssertEqual(session.state, .failed)
     }
 
     @MainActor func testInvalidEngineFrameStopsTheSession() async {
@@ -124,7 +153,8 @@ final class SessionCoreTests: XCTestCase {
         let receiver = EngineReceiver(owner: session, epoch: session.epoch, clipboard: false)
         var stopped = false
         receiver.misbehaved = { stopped = true }
-        receiver.frame(width: 4, height: 2, x: 3, y: 0, w: 2, h: 1, pixels: Data(count: 8)) {}
+        receiver.surfaces(generation: 1, width: 4, height: 2, surfaces: [makeSurface(width: 4, height: 2, fill: 0)])
+        receiver.present(generation: 1, index: 0, x: 3, y: 0, w: 2, h: 1)
         await settle()
         XCTAssertTrue(stopped)
         XCTAssertEqual(session.state, .failed)

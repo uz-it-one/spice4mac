@@ -3,6 +3,7 @@ import MetalKit
 import SwiftUI
 import Combine
 import SessionCore
+import IOSurface
 
 /// Native display surface. SPICE decoding remains in the protocol engine.
 struct RemoteDisplayView: NSViewRepresentable {
@@ -42,6 +43,11 @@ final class SpiceMetalView: MTKView, MTKViewDelegate {
     private var slots: [TextureSlot] = []
     private var currentSlot: TextureSlot?
     private var pendingFrame: RemoteFrame?
+    /// Current frame when it lives in a surface shared with the engine; holding it keeps the
+    /// engine from overwriting that surface. Drawn directly, without an upload.
+    private var surfaceFrame: RemoteFrame?
+    private var surfaceTexture: MTLTexture?
+    private var surfaceTextures: [IOSurfaceID: MTLTexture] = [:]
     private var remoteWidth = 0
     private var remoteHeight = 0
     private var frameGeneration: UInt64?
@@ -111,6 +117,7 @@ final class SpiceMetalView: MTKView, MTKViewDelegate {
     func update(frame: RemoteFrame?) {
         guard let frame else {
             currentSlot = nil
+            surfaceFrame = nil; surfaceTexture = nil; surfaceTextures.removeAll()
             slots.removeAll()
             pendingFrame = nil
             frameGeneration = nil
@@ -119,6 +126,8 @@ final class SpiceMetalView: MTKView, MTKViewDelegate {
             needsDisplay = true
             return
         }
+        if let surface = frame.surface { show(frame, in: surface); return }
+        surfaceFrame = nil; surfaceTexture = nil
         let uploadStart = CACurrentMediaTime()
         if frame.generation != frameGeneration || frame.width != remoteWidth || frame.height != remoteHeight {
             guard frame.width > 0, frame.height > 0,
@@ -157,6 +166,28 @@ final class SpiceMetalView: MTKView, MTKViewDelegate {
         }
     }
 
+    /// Zero-copy path: wrap the engine's IOSurface in a texture (once per surface) and draw it.
+    private func show(_ frame: RemoteFrame, in surface: IOSurface) {
+        guard frame.generation != frameGeneration || frame.width != remoteWidth || frame.height != remoteHeight else { return }
+        if frame.width != remoteWidth || frame.height != remoteHeight { surfaceTextures.removeAll(); slots.removeAll(); currentSlot = nil }
+        let id = IOSurfaceGetID(surface)
+        var texture = surfaceTextures[id]
+        if texture == nil {
+            // A new ring replaced the old one: drop textures that keep its surfaces alive.
+            if surfaceTextures.count >= 4 { surfaceTextures.removeAll() }
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: frame.width, height: frame.height, mipmapped: false)
+            descriptor.usage = .shaderRead; descriptor.storageMode = .shared
+            texture = device?.makeTexture(descriptor: descriptor, iosurface: surface, plane: 0)
+            surfaceTextures[id] = texture
+        }
+        guard let texture else { return }
+        surfaceFrame = frame; surfaceTexture = texture
+        currentSlot = nil; pendingFrame = nil
+        receivedFrames += 1
+        remoteWidth = frame.width; remoteHeight = frame.height; frameGeneration = frame.generation
+        needsDisplay = true
+    }
+
     private func verify(_ texture: MTLTexture, against frame: RemoteFrame) {
         let row = frame.width * 4
         var readback = [UInt8](repeating: 0, count: row * frame.height)
@@ -183,17 +214,21 @@ final class SpiceMetalView: MTKView, MTKViewDelegate {
         let gate = inFlight
         let submittedSlot = currentSlot
         submittedSlot?.readers += 1
+        // The command buffer keeps a shared surface's frame (and so its lease) until the GPU is done.
+        let submittedFrame = surfaceFrame
+        let submittedTexture = submittedFrame != nil ? surfaceTexture : submittedSlot?.texture
         redrawPending = false
         command.addCompletedHandler { [weak self] _ in
             gate.signal()
             Task { @MainActor [weak self] in
+                withExtendedLifetime(submittedFrame) {}
                 submittedSlot?.readers -= 1
                 guard let self else {return}
                 if let pending=self.pendingFrame {self.update(frame:pending)}
                 if self.redrawPending {self.needsDisplay = true}
             }
         }
-        if let texture = submittedSlot?.texture, let pipeline {
+        if let texture = submittedTexture, let pipeline {
             let scaleX = drawableSize.width / max(bounds.width, 1)
             let scaleY = drawableSize.height / max(bounds.height, 1)
             let rect = contentRect

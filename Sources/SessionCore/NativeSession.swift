@@ -5,16 +5,48 @@ import AVFoundation
 import Accelerate
 import ConnectionCore
 import EngineIPC
+import IOSurface
 
-public struct RemoteFrame: Sendable {
+/// Returns a shared surface to the engine when the last frame referring to it goes away, so
+/// whoever holds a frame (the view, a GPU command buffer, the current-frame subject) keeps
+/// the engine from overwriting it.
+final class SurfaceLease: @unchecked Sendable {
+    private let release: () -> Void
+    init(_ release: @escaping () -> Void) { self.release = release }
+    deinit { release() }
+}
+
+/// One remote frame: the whole surface, either in a shared IOSurface written by the engine
+/// (drawn without copying) or in memory.
+public struct RemoteFrame: @unchecked Sendable {
     public let width, height, stride: Int
-    public let pixels: Data
     public let generation: UInt64
-    /// Region changed since the previously delivered frame. `pixels` always holds the whole surface.
+    /// Region changed since the previously delivered frame; the frame always holds the whole surface.
     public let dirty: PixelRect
+    /// Shared surface holding the frame; nil for frames held in memory.
+    public let surface: IOSurface?
+    let lease: SurfaceLease?
+    private let bytes: Data?
+
     public init(width: Int, height: Int, stride: Int, pixels: Data, generation: UInt64, dirty: PixelRect? = nil) {
-        self.width = width; self.height = height; self.stride = stride; self.pixels = pixels; self.generation = generation
+        self.width = width; self.height = height; self.stride = stride; self.generation = generation
         self.dirty = dirty ?? .full(width: width, height: height)
+        bytes = pixels; surface = nil; lease = nil
+    }
+
+    init(surface: IOSurface, width: Int, height: Int, lease: SurfaceLease, generation: UInt64, dirty: PixelRect) {
+        self.width = width; self.height = height; stride = surface.bytesPerRow; self.generation = generation
+        self.dirty = dirty; self.surface = surface; self.lease = lease; bytes = nil
+    }
+
+    /// The whole frame as bytes (`stride` per row). Copies out of a shared surface, so it is
+    /// meant for screenshots and checks rather than for drawing.
+    public var pixels: Data {
+        if let bytes { return bytes }
+        guard let surface else { return Data() }
+        surface.lock(options: .readOnly, seed: nil)
+        defer { surface.unlock(options: .readOnly, seed: nil) }
+        return Data(bytes: surface.baseAddress, count: stride * height)
     }
 }
 

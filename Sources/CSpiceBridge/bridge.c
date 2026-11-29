@@ -230,7 +230,7 @@ static gboolean destroy(gpointer data){
  emit(s,SF_DESTROYED,0,0,0,0,NULL,0);s->callback=NULL;session_unref(s);return G_SOURCE_REMOVE;
 }
 void sf_session_destroy(SFSession*s){if(s)g_idle_add(destroy,s);}
-enum { CMD_KEY=1, CMD_POINTER, CMD_BUTTON, CMD_RELEASE, CMD_RESOLUTION, CMD_CLIPBOARD };
+enum { CMD_KEY=1, CMD_POINTER, CMD_BUTTON, CMD_RELEASE, CMD_RESOLUTION, CMD_CLIPBOARD, CMD_REFRESH };
 typedef struct{SFSession*s;int kind,a,b,c,d;GBytes*bytes;} Command;
 static gboolean command(gpointer data){Command*q=data;SFSession*s=q->s;
  if(!s->closing){ switch(q->kind){
@@ -239,6 +239,7 @@ static gboolean command(gpointer data){Command*q=data;SFSession*s=q->s;
  case CMD_BUTTON:if(s->inputs){if(q->b)spice_inputs_channel_button_press(s->inputs,q->a,q->c);else spice_inputs_channel_button_release(s->inputs,q->a,q->c);}break;
  case CMD_RELEASE:release(s);break;
  case CMD_RESOLUTION:if(s->main&&q->a>=320&&q->a<=8192&&q->b>=200&&q->b<=8192&&spice_main_channel_agent_test_capability(s->main,VD_AGENT_CAP_MONITORS_CONFIG)){spice_main_channel_update_display(s->main,0,0,0,q->a,q->b,TRUE);spice_main_channel_send_monitor_config(s->main);}break;
+ case CMD_REFRESH:if(s->canvas){add_dirty(s,q->a,q->b,q->c,q->d);if(!s->frame_source)s->frame_source=g_idle_add(present,s);}break;
  case CMD_CLIPBOARD:if(s->config.clipboard){if(s->clipboard)g_bytes_unref(s->clipboard);s->clipboard=g_bytes_ref(q->bytes);if(s->main){guint32 type=VD_AGENT_CLIPBOARD_UTF8_TEXT;spice_main_channel_clipboard_selection_grab(s->main,VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,&type,1);}}break;
  }}if(q->bytes)g_bytes_unref(q->bytes);session_unref(s);g_free(q);return G_SOURCE_REMOVE;
 }
@@ -248,5 +249,6 @@ void sf_pointer(SFSession*s,int x,int y,int buttons,int relative){enqueue(s,CMD_
 void sf_button(SFSession*s,int button,int pressed,int buttons){enqueue(s,CMD_BUTTON,button,pressed,buttons,0,NULL);}
 void sf_release_keys(SFSession*s){enqueue(s,CMD_RELEASE,0,0,0,0,NULL);}
 void sf_resolution(SFSession*s,int w,int h){enqueue(s,CMD_RESOLUTION,w,h,0,0,NULL);}
+void sf_refresh(SFSession*s,int x,int y,int w,int h){enqueue(s,CMD_REFRESH,x,y,w,h,NULL);}
 void sf_clipboard(SFSession*s,const uint8_t*text,size_t size){if(s&&size<=MAX_CLIPBOARD)enqueue(s,CMD_CLIPBOARD,0,0,0,0,g_bytes_new(text,size));}
 const char*sf_backend_version(void){return spice_util_get_version_string();}

@@ -28,6 +28,7 @@ Spice4Mac.app/Contents/
 
 - 엔진은 App Sandbox와 `com.apple.security.network.client`만 가집니다(`Build/SpiceEngine.entitlements`). 사용자 파일, Keychain, 클립보드, 장치에 접근할 수 없습니다.
 - 앱은 CA 파일을 직접 읽어 PEM으로 전달하고, 엔진이 보내는 모든 값을 다시 검증합니다(`Sources/EngineIPC`).
+- 화면은 엔진과 공유하는 IOSurface 3개로 전달합니다. 엔진은 앱이 반납한 surface에만 쓰고, 앱은 복사 없이 Metal 텍스처로 그립니다.
 - 엔진은 세션이 끝나거나 연결이 끊기면 종료합니다. 엔진이 비정상 종료되면 앱은 연결 실패로 표시합니다.
 - App Sandbox는 상위 앱의 `Contents/Frameworks`에서 라이브러리를 읽지 못하게 하므로, dylib은 엔진 번들 안에 둡니다. `Build/verify-app.py`는 엔타이틀먼트 구성과 앱 실행 파일이 SPICE 스택을 링크하지 않는지를 검사합니다.
 - XPC 서비스는 앱 번들 안에서만 실행됩니다. `swift run Spice4MacApp`처럼 번들 없이 실행하면 연결 시 엔진을 찾지 못해 실패하므로, `./Build/build-app.sh`로 만든 `dist/Spice4Mac.app`을 사용하십시오.
