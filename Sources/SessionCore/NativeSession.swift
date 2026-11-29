@@ -124,7 +124,11 @@ public final class NativeSession: ObservableObject {
         self.options = options; self.error = nil; state = .connecting
         let strings = [options.host, options.port.map(String.init), options.tlsPort.map(String.init), options.password,
                        options.caFile, options.caPEM, options.certificateSubject, options.proxy].map { $0.flatMap { strdup($0) } }
-        defer { strings.forEach { free($0) } }
+        defer {
+            // Wipe the ticket copy before releasing it; the bridge keeps (and later wipes) its own.
+            if let ticket = strings[3] { memset(ticket, 0, strlen(ticket)) }
+            strings.forEach { free($0) }
+        }
         func ptr(_ i: Int) -> UnsafePointer<CChar>? { strings[i].map { UnsafePointer($0) } }
         var config = SFConfig(host: ptr(0), port: ptr(1), tls_port: ptr(2), password: ptr(3), ca_file: ptr(4), ca_pem: ptr(5), subject: ptr(6), proxy: ptr(7), insecure: options.insecure ? 1 : 0, clipboard: options.clipboard ? 1 : 0, audio: options.audio ? 1 : 0)
         let sink = Unmanaged.passRetained(CallbackSink(owner: self, epoch: epoch))

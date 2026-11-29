@@ -62,6 +62,10 @@
     {
       "path": "Patches/spice-gtk-darwin-socket.patch",
       "sha256": "f0309701628ea8ab96c0f7e4a51a043b2cf765431c024d22160b81129d0edb3e"
+    },
+    {
+      "path": "Patches/spice-gtk-no-audio-manager.patch",
+      "sha256": "250fdeab30602d887b66c66b17a12685e770bb43e6bcb3feca12ab433e9a7c74"
     }
   ]
 }

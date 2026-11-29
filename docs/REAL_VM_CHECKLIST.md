@@ -28,3 +28,4 @@
 | 13 | 부분 갱신 성능 | 4K 게스트에서 타이핑·창 이동, Activity Monitor로 CPU 확인 | 전체 갱신보다 낮은 CPU 사용률 |
 | 14 | 원격 종료 | CLI로 연결 후 게스트 종료(`virsh shutdown`) | CLI 종료 코드 5 |
 | 15 | 마이그레이션 | `virsh migrate --live` 중 세션 유지 | 상태 `Migrating` 후 화면 재개 |
+| 16 | 녹음 채널 미연결 | 오디오를 켠 채 에이전트가 있는 게스트에 `SPICE_DEBUG=1 G_MESSAGES_DEBUG=all`로 연결 | 로그에 `record` 채널 연결이 없고, 소리는 정상 재생 |
